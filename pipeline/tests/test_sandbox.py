@@ -60,6 +60,25 @@ def solution(body, includes=""):
     return f"{includes}class Solution {{\npublic:\n    int f(int n) {{\n{body}\n    }}\n}};\n"
 
 
+# What each language calls running out of memory inside the program (trace-format.md, Errors).
+OUT_OF_MEMORY = {"cpp": "std::bad_alloc", "python": "MemoryError", "java": "java.lang.OutOfMemoryError"}
+
+
+def stopped_by_memory(case, source, language, memory="256m"):
+    """A run over the memory limit stops, one of two ways. When the kernel (or gVisor's) kills the
+    program, there is no trace and the error names the limit. When an allocation fails inside the
+    program first, the language's out-of-memory error ends the run like any other error: the trace
+    so far comes back, with that error (since v0.16)."""
+    try:
+        trace = run(source, "n = 3", language=language, sandbox=SANDBOX, limits=Limits(memory=memory)).trace
+    except PipelineError as error:
+        case.assertEqual((error.stage, error.exit_code), ("run", EXIT_RUN), str(error))
+        return error
+    case.assertEqual(trace.get("error", {}).get("type"), OUT_OF_MEMORY[language], json.dumps(trace)[:500])
+    case.assertNotIn("result", trace)
+    return None
+
+
 def containers():
     """Names of this pipeline's containers that still exist."""
     r = subprocess.run(["docker", "ps", "--all", "--filter", "name=trace-run-", "--format", "{{.Names}}"],
@@ -125,10 +144,11 @@ class Isolation(unittest.TestCase):
         # Touching 512 MB under a 256 MB cap. Under Docker's runtime the kernel
         # kills the program; under gVisor the limit is on gVisor's kernel, which
         # can end the whole sandbox. Either way the run stops, and says why.
+        # new can also fail first, and then std::bad_alloc ends the run with a trace (stopped_by_memory).
         source = solution("        std::vector<char> big(512u << 20, 1);\n        return big[n];", "#include <vector>\n")
-        error = self.fails(source, limits=Limits(memory="256m"))
-        self.assertEqual((error.stage, error.exit_code), ("run", EXIT_RUN), str(error))
-        self.assertIn("memory limit (256m)", str(error))
+        error = stopped_by_memory(self, source, "cpp")
+        if error is not None:
+            self.assertIn("memory limit (256m)", str(error))
 
     def test_process_limit(self):
         # A fork loop: at most `pids` processes exist at once, so most forks fail.
@@ -316,8 +336,7 @@ class PythonIsolation(unittest.TestCase):
         self.assertEqual(self.result(source), int(PROGRAM_USER.split(":")[0]) * 1000 + 1)
 
     def test_memory_limit(self):
-        error = self.fails(py("        big = bytearray(512 << 20)\n        return big[n]"), limits=Limits(memory="256m"))
-        self.assertEqual((error.stage, error.exit_code), ("run", EXIT_RUN), str(error))
+        stopped_by_memory(self, py("        big = bytearray(512 << 20)\n        return big[n]"), "python")
 
     def test_time_limit_removes_the_container(self):
         before = containers()
@@ -405,10 +424,9 @@ class JavaIsolation(unittest.TestCase):
     def test_memory_limit(self):
         # In a class the rewriter does not trace: as a local of the Solution, every step would write
         # the arrays, and the size budget would stop the trace before the memory ran out.
-        error = self.fails(jv("        return Helper.big();") + "class Helper {\n    static int big() {\n"
-                           "        byte[][] big = new byte[512][];\n        for (int i = 0; i < 512; i++) big[i] = new byte[1 << 20];\n"
-                           "        return big.length;\n    }\n}\n", limits=Limits(memory="256m"))
-        self.assertEqual((error.stage, error.exit_code), ("run", EXIT_RUN), str(error))
+        stopped_by_memory(self, jv("        return Helper.big();") + "class Helper {\n    static int big() {\n"
+                          "        byte[][] big = new byte[512][];\n        for (int i = 0; i < 512; i++) big[i] = new byte[1 << 20];\n"
+                          "        return big.length;\n    }\n}\n", "java")
 
     def test_time_limit_removes_the_container(self):
         before = containers()
