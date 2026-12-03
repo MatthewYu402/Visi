@@ -1,6 +1,6 @@
 # C++ Adapter
 
-> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.15.
+> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.16.
 > **Related:** [`trace-format.md`](../trace-format.md) (the contract), [`native-tracing.md`](../native-tracing.md) §4 (source instrumentation), [`adapters/cpp/runtime/trace.hpp`](../../adapters/cpp/runtime/trace.hpp) (the runtime), [`fixtures/two-sum.trace.json`](../../fixtures/two-sum.trace.json) (golden trace)
 
 This document describes how the C++ adapter turns a running `Solution` into a trace: what one recorded step contains, how the runtime builds it, and why its state is split the way it is. It covers the runtime that exists today (the serializers, the recorder, and the document writer) and marks what is still planned.
@@ -199,7 +199,7 @@ A second serializer, `Serializer<T>` for any `T` with a field table, covers this
 | **Address reuse on the stack** | `ListNode tmp(i);` declared inside a loop body | Each iteration's `tmp` usually has the same address, so the trace shows one object changing instead of a new object each time |
 | **A container that moves its elements** | `std::vector<ListNode>` that grows | The elements get new addresses, so they get new ids, and pointers to the old elements are dangling |
 
-- **Why it is not fixed yet.** A real fix needs to know which objects are alive, by tracking every `new` and `delete`, and it needs a way to say "this pointer points at nothing valid" in the trace, which is a spec change. The rewriter is the natural place for the tracking, and it does not exist yet.
+- **Why it is not fixed yet.** A real fix needs to know which objects are alive, by tracking every `new` and `delete`, and it needs a way to say "this pointer points at nothing valid" in the trace, which is a spec change. Since v0.16 the generated program replaces `operator delete` (§4.10), but only to leave out a deleted input; a local that still points at a deleted node is followed, and the crash it usually causes now ends in a trace with an error that says so (§7.6).
 - **What to do meanwhile.** Most solutions never `delete`, so most are unaffected. Fixtures should not `delete`, and should initialize every pointer where it is declared. The sandbox contains a crash.
 - **Planned first step** (with the rewriter): rewrite `delete p;` so the id is removed from the table first. That fixes reuse after `delete`. Dangling and uninitialized pointers still need the spec change.
 
@@ -359,6 +359,18 @@ if (::trace::rc(6, "memo.count(n)", "memo", this->memo, (n), memo.count(n))) ret
 - **The object outlives every step.** The driver's `main` creates the `Solution` before calling its method, and nothing is recorded after the call returns, so the stored references never dangle.
 - **Not yet:** members of other classes the solution defines (a `DSU` struct's `parent`): such an object has no serializer, so it is left out like any other value without one.
 
+### 4.10 Inputs: what the caller holds
+
+A step's `inputs` (spec v0.16) holds the method's node arguments as `main` holds them, so a node the method no longer reaches stays in the heap: Reorder List moves `head` along the list, and without the caller's hold node 1 would vanish from the drawing. The driver writes one call in `main`, after the arguments are built and before the method is called, naming only the parameters whose neutral type is a node type:
+
+```cpp
+::trace::inputs(::trace::var("head", head));
+```
+
+- **Like members, but after them.** `inputs()` keeps references to `main`'s variables in the `Tracer`, and `push_step` serializes them after every frame and the members, so they change no id a frame gets, and writes `"inputs"` between `"members"` and `"heap"`. A null pointer is left out, and so is the field when every input is.
+- **A deleted input is left out.** `main`'s pointers never change, so `inputs()` records the address each one points at (at most eight). `prelude_common.hpp` replaces the global `operator delete` (and `new`, with the same `malloc`, so the pair always matches) to call `note_delete`, which marks an input whose node was deleted; from then on that input is not written. Delete Node in a BST deleting the root would otherwise make every later step follow the caller's freed pointer. `note_delete` compares against a fixed array and allocates nothing.
+- **Only the inputs.** A local that still points at a deleted node is followed as before (§3.7).
+
 ## 5. Normalization: C++ types to kinds
 
 | C++ type | Kind |
@@ -455,7 +467,7 @@ trace::write_result(answer);
 
 | Field | Written | Source |
 |---|---|---|
-| `version` | Always | The `VERSION` constant (`"0.15"`) |
+| `version` | Always | The `VERSION` constant (`"0.16"`) |
 | `language` | Always | The `LANGUAGE` constant (`"cpp"`) |
 | `problem` | Always | The JSON passed to `begin`, pasted in unchanged |
 | `indexes` | Only when some function registered an entry | `tracer.indexes`: each function's entry, from its `Frame` (§8.1), keyed by function name |
@@ -463,6 +475,7 @@ trace::write_result(answer);
 | `result` | Only when the caller passes one | The serialized return value, or `null` for a `void` method |
 | `result_heap` | Only with a `result`, and only when the heap is not empty | The heap filled while serializing the return value |
 | `truncated`, `truncated_by` | Only as `true`, and together | `tracer.truncated`, `tracer.truncated_by` |
+| `error` | Only when the code stopped with an error (§7.6) | `tracer.error`, set by `write_error` |
 
 A document written at the step cap has no `result`, and a normal one has no `truncated`. Both rules come from the spec ([`trace-format.md` §3, Unfinished runs](../trace-format.md#unfinished-runs)).
 
@@ -491,7 +504,17 @@ The sandbox's time limit is still needed for a loop that never calls `record`, f
 
 Why a budget beside the cap: every step repeats every value and every call (snapshots), so a large input (Two Sum on 3,000 numbers is about 15 KB a step) or recursion hundreds of calls deep makes a trace larger than the pipeline reads back (16 MB) long before 2,000 steps. Stopping at 10 MB gives the reader the first few hundred steps instead of an error ([`trace-format.md` §6, Limits](../trace-format.md#limits)).
 
-> **Key insight 5: the trace is written exactly once, by whichever comes first: the method returning, the step cap, or the size budget.**
+### 7.6 When the code stops with an error
+
+The steps recorded before an error are what a reader needs to find it, so an error writes them ([`trace-format.md` §3, Errors](../trace-format.md#errors)) with `error` and no `result`, and the program exits 1:
+
+- **An exception the code does not catch** reaches the driver's `main`, which calls the method inside `try`. `write_exception` names its type as C++ does (`std::out_of_range`, demangled with `abi::__cxa_demangle`) and keeps its `what()`. Anything thrown that is not a `std::exception` is written as `exception`.
+- **A crash** reaches the signal handlers `catch_errors()` installs (the driver calls it right after `begin`): `SIGSEGV`, `SIGABRT`, `SIGFPE`, `SIGBUS`, and `SIGILL`, each written as its name in words with one sentence on its usual cause in a Solution. They run on their own 1 MB stack (`sigaltstack`), so a stack overflow can still write. A segfault with a thousand or more calls in progress says the recursion ran out of stack.
+- **An index out of range is a crash, not garbage.** `prelude_common.hpp` defines `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE_FAST` (libc++) before any standard header, so `operator[]` of `vector`, `string`, and `deque` checks its index and aborts. Without it, `nums[3]` on three numbers reads whatever lies past the end and the off-by-one goes unseen. The check message goes to the program's output, which the page shows. Raw arrays are not checked. The precompiled header in the sandbox image is built from the same file, so the flags of a run do not change.
+- **A crash in the tracer itself** (following a local that points at a deleted node, §3.7) is told apart by `Tracer::reading`, which is above 0 while the runtime serializes: the message then says the code may be correct and names the limit.
+- **Best effort.** Writing the trace allocates, which a signal handler should not do. It works for a crash in the user's own code; one inside `malloc` (a corrupted heap) may crash again, and then the handler, restored to the default first, ends the program with no trace, as before.
+
+> **Key insight 5: the trace is written exactly once, by whichever comes first: the method returning, the step cap, the size budget, or an error.**
 
 ## 8. The rewriter
 
@@ -621,7 +644,8 @@ CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs `make bot
 - **Dangling and uninitialized pointers, and reused addresses.** A pointer to a deleted node, or one that was never assigned, is followed as if it were valid, which is undefined behavior. An object that reuses an address also reuses its id. See §3.7.
 - **A table must be declared before its type is first serialized.** `HasFields<T>` is decided the first time it is asked, so a `Fields<T>` specialization that appears later in the file is not seen. Keeping each table next to its struct avoids this.
 - **Very long chains.** The serializer recurses once per node it follows, so a list of many thousands of nodes can overflow the stack. Traces are meant for small examples.
-- **A crash writes no trace.** A solution that crashes before the cap (a segfault, an uncaught exception) never reaches `write_document`, so the steps recorded so far are lost. The spec allows a trace with no `result` and no `truncated` for this case, but the runtime does not produce one yet.
+- **A crash inside `malloc` writes no trace.** The crash handlers write the steps so far (§7.6), but writing allocates, so a crash in the allocator itself (a corrupted heap) ends with no trace.
+- **Raw arrays are not bounds-checked.** `int a[3]; a[3]` reads past the end silently; only `vector`, `string`, and `deque` check `operator[]` (§7.6).
 
 ## 11. Design questions
 

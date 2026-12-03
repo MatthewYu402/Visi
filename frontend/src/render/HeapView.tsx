@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import type { ReactNode } from "react";
-import { edgeKey, edgesOf, isPrimaryField, nodeLabel, pointersOf, slotKey, type Edge, type HeapDiff, type Pointer, type Shape } from "../trace/heap";
+import { edgeKey, edgesOf, INPUT_SUFFIX, isPrimaryField, nodeLabel, pointersOf, slotKey, type Edge, type HeapDiff, type Pointer, type Shape } from "../trace/heap";
 import type { ObjectValue, Step, Value } from "../trace/types";
 import { Arrow } from "./Arrow";
 import { CardHeader } from "./Card";
@@ -28,6 +28,8 @@ export interface HeapViewProps {
   layout: TraceLayout;
   /** The node the method returned, on the last step; it and what it reaches are drawn as the result. */
   resultId?: string | null;
+  /** True when resultId is a void method's input, its answer: drawn as the result, with no "result" tag. */
+  resultIsInput?: boolean;
   /** The running call's parameters (trace/calls.ts), to tell the node a call is about from its working pointers. */
   params?: ReadonlySet<string>;
 }
@@ -49,7 +51,7 @@ export function nullPointers(step: Step, layout: TraceLayout): Pointer[] {
  * out, edges draw in, pointer tags glide). `nulls` are the running frame's null pointers, shown
  * under the structure when this card is the one that lists them.
  */
-export function LinkedCard({ index, step, diff, layout, resultId = null, params = new Set(), nulls = [] }: HeapViewProps & { index: number; nulls?: Pointer[] }) {
+export function LinkedCard({ index, step, diff, layout, resultId = null, resultIsInput = false, params = new Set(), nulls = [] }: HeapViewProps & { index: number; nulls?: Pointer[] }) {
   const c = layout.components[index];
   const pos = c.dynamic ? treeLayoutAt(step.heap, c.nodes) : c.pos;
   const ids = c.nodes.filter((id) => id in step.heap && pos.has(id));
@@ -146,10 +148,10 @@ export function LinkedCard({ index, step, diff, layout, resultId = null, params 
           </AnimatePresence>
 
           <AnimatePresence>
-            {tagGroups(c.shape, pointers.filter((p) => p.running), pos, edges, resultId && members.has(resultId) ? resultId : null).map((g) => (
+            {tagGroups(c.shape, pointers.filter((p) => p.running), pos, edges, resultId && !resultIsInput && members.has(resultId) ? resultId : null).map((g) => (
               <motion.g key={g.key} className="pointer-tags" initial={{ opacity: 0, x: g.x, y: g.y }} animate={{ opacity: 1, x: g.x, y: g.y }} exit={{ opacity: 0 }} transition={EASE}>
                 {g.pills.map((pill) => (
-                  <g key={pill.name} className={pill.result ? "is-result" : undefined} transform={`translate(${pill.dx} ${pill.dy})`}>
+                  <g key={pill.name} className={pill.result ? "is-result" : pill.name.endsWith(INPUT_SUFFIX) ? "is-input" : undefined} transform={`translate(${pill.dx} ${pill.dy})`}>
                     <rect className="tag-box" x={0} y={-TAG_H} width={pill.w} height={TAG_H} rx={6} />
                     <text className="tag-text" x={pill.w / 2} y={-TAG_H / 2} dy="0.35em">
                       {pill.name}
@@ -256,7 +258,7 @@ interface Focus {
  * A caller's pointer marks the path the recursion took.
  */
 export function focusOf(shape: Shape, pointers: Pointer[], edges: Edge[], params: ReadonlySet<string>): Focus {
-  const running = pointers.filter((p) => p.running && p.id !== null);
+  const running = pointers.filter((p) => p.running && p.id !== null && !p.input);
   const linked = new Set(edges.map((e) => `${e.from}>${e.to}`));
   let current = new Set<string>();
   const checking = new Set<string>();
@@ -302,9 +304,12 @@ function treePath(current: Set<string>, edges: Edge[]): Set<string> {
 
 /** The card's title: the running call's pointer into the structure, else any pointer into it, else "result" or the shape. */
 function cardName(pointers: Pointer[], params: ReadonlySet<string>, shape: Shape, holdsResult: boolean): string {
-  const running = pointers.filter((p) => p.running);
-  const pick = running.find((p) => params.has(p.name)) ?? running[0] ?? pointers[0];
+  const own = pointers.filter((p) => !p.input);
+  const running = own.filter((p) => p.running);
+  const pick = running.find((p) => params.has(p.name)) ?? running[0] ?? own[0];
   if (pick) return pick.name;
+  const input = pointers.find((p) => p.input);
+  if (input) return input.name.slice(0, -INPUT_SUFFIX.length);
   return holdsResult ? "result" : SHAPE_NAME[shape];
 }
 
@@ -349,6 +354,11 @@ export function listEdges(edges: Edge[], pos: Map<string, Point>, diff: HeapDiff
     const primary = isPrimaryField("list", e.field);
     const tone = toneOf(e, diff, false, result);
     const base = { key: edgeKey(e), from: e.from, arrow: true, primary, tone, label: primary ? null : e.field };
+    // A link forward past other nodes (Reorder List's 1 → 4, with 2 and 3 between) would run
+    // straight through them and read as 1 → 2 → 3 → 4, so it dips under the row instead: deeper
+    // than a link back, so the two never lie on each other, and into the bottom of its target.
+    if (primary && a.y === b.y && b.x > a.x && crosses(a, b, e.from, e.to, pos, { w: LIST_W / 2, h: LIST_H / 2 }))
+      return [{ ...base, ...under(a.x + dotX, a.y, b.x - 10, LIST_H / 2 + 1.5, 64) }];
     if (primary && a.y === b.y && b.x > a.x) {
       const sx = a.x + dotX;
       const ex = b.x - LIST_W / 2 - 1.5;
@@ -381,9 +391,13 @@ export function crosses(a: Point, b: Point, from: string, to: string, pos: Map<s
   return false;
 }
 
-/** Down out of a dot at (sx, y), under the row, and up into the bottom of whatever is centred at tx (`stop` below the row's centre line). */
-function under(sx: number, y: number, tx: number, stop: number): { d: string; mid: Point } {
-  return { d: path(["M", sx, y, "L", sx, y + 26, "C", sx, y + 50, tx, y + 50, tx, y + 26, "L", tx, y + stop]), mid: { x: (sx + tx) / 2, y: y + 48 } };
+/**
+ * Down out of a dot at (sx, y), under the row, and up into the bottom of whatever is centred at tx
+ * (`stop` below the row's centre line). `dip` is how far below the centre line the curve's
+ * control points sit: 50 for a link back, deeper for a link forward past other nodes.
+ */
+function under(sx: number, y: number, tx: number, stop: number, dip = 50): { d: string; mid: Point } {
+  return { d: path(["M", sx, y, "L", sx, y + 26, "C", sx, y + dip, tx, y + dip, tx, y + 26, "L", tx, y + stop]), mid: { x: (sx + tx) / 2, y: y + dip - 2 } };
 }
 
 interface Tail {
@@ -556,7 +570,8 @@ function tagGroups(shape: Shape, running: Pointer[], pos: Map<string, Point>, ed
     if (!p) return [];
     const widths = names.map((n) => n.length * TAG_CHAR + 14);
     if (shape === "list") {
-      return [{ key: `tags-${id}`, x: p.x, y: p.y - top - 4, tip: 0, pills: names.map((name, k) => ({ name, w: widths[k], dx: -widths[k] / 2, dy: -k * TAG_ROW, result: name === RESULT })) }];
+      // Centred over the node, but never past the drawing's left edge (a long name on the first node).
+      return [{ key: `tags-${id}`, x: p.x, y: p.y - top - 4, tip: 0, pills: names.map((name, k) => ({ name, w: widths[k], dx: Math.max(-widths[k] / 2, -p.x), dy: -k * TAG_ROW, result: name === RESULT })) }];
     }
     const total = widths.reduce((s, w) => s + w, 0) + 4 * (names.length - 1);
     // A tree's tags shift away from the edge coming in. A graph's go above the node when nothing

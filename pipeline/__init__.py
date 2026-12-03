@@ -177,7 +177,7 @@ def _run(work, source, example, source_name, method, rewriter, cxx, timeout, com
 
     runner = _runner(work, sandbox, rewriter, cxx, compile_timeout, limits, pool)
     try:
-        trace_bytes, output = _stages(runner, work, program, source, source_name, timeout, compile_timeout, limits, sandbox)
+        trace_bytes, output, raised = _stages(runner, work, program, source, source_name, timeout, compile_timeout, limits, sandbox)
     except SandboxError as error:
         raise PipelineError("sandbox", str(error), EXIT_SANDBOX) from None
     except StageTimeout:
@@ -185,17 +185,26 @@ def _run(work, source, example, source_name, method, rewriter, cxx, timeout, com
     finally:
         runner.close()
 
-    return _validated(work, trace_bytes, output, program.warnings)
+    return _validated(work, trace_bytes, output, program.warnings, error_exit=raised)
 
 
-def _validated(work, trace_bytes, output, warnings, who="the runtime"):
-    """5. validate, outside whatever ran the code (CLAUDE.md invariant 9)."""
+# The program's exit status when the user's code stopped with an error, in every
+# language: the trace, if one was written, has `error` (trace-format.md, Errors).
+CPP_RAISED = 1
+
+
+def _validated(work, trace_bytes, output, warnings, who="the runtime", error_exit=False):
+    """5. validate, outside whatever ran the code (CLAUDE.md invariant 9). A program that
+    exited with the error status must have written a trace with `error`."""
     trace_file = work / "trace.json"
     trace_file.write_bytes(trace_bytes)
     checked = subprocess.run([sys.executable, "-I", str(CHECK), str(trace_file)], capture_output=True, text=True)
     if checked.returncode != 0:
         raise PipelineError("validate", f"The trace is not valid. This is a bug in {who}:\n" + checked.stdout + checked.stderr, EXIT_INVALID)
-    return Result(json.loads(trace_bytes.decode("utf-8")), output, warnings)
+    trace = json.loads(trace_bytes.decode("utf-8"))
+    if error_exit and "error" not in trace:
+        raise PipelineError("run", "The code stopped with an error before it returned:\n" + _tail(output), EXIT_RUN)
+    return Result(trace, output, warnings)
 
 
 # run.py's exit statuses (adapters/python/run.py)
@@ -230,14 +239,15 @@ def _run_python(work, source, example, method, timeout, sandbox, limits, pool):
     if ran.returncode == PYTHON_ADAPTER_BUG:
         raise PipelineError("adapter", "The Python tracer failed. This is a bug in the adapter, not in your code:\n"
                             + output.strip(), EXIT_BUILD)
-    if ran.returncode == PYTHON_RAISED:
+    if ran.returncode == PYTHON_RAISED and trace_bytes is None:
         raise PipelineError("run", "The code stopped with an error before it returned, so no trace was written:\n"
                             + _tail(output), EXIT_RUN)
-    if ran.returncode != 0 or trace_bytes is None:
+    if ran.returncode not in (0, PYTHON_RAISED) or trace_bytes is None:
         raise PipelineError("run", f"The program exited with status {ran.returncode} and wrote no trace." + _printed(output), EXIT_RUN)
     if len(trace_bytes) > TRACE_CAP:
         raise PipelineError("run", TOO_LARGE, EXIT_RUN)
-    return _validated(work, trace_bytes, output, program.warnings, who="the Python adapter")
+    return _validated(work, trace_bytes, output, program.warnings, who="the Python adapter",
+                      error_exit=ran.returncode == PYTHON_RAISED)
 
 
 # The Java program's exit statuses (adapters/java/src/lvtrace/Trace.java)
@@ -284,14 +294,15 @@ def _run_java(work, source, example, source_name, method, timeout, compile_timeo
     if ran.returncode == JAVA_ADAPTER_BUG:
         raise PipelineError("adapter", "The Java tracer failed. This is a bug in the adapter, not in your code:\n"
                             + output.strip(), EXIT_BUILD)
-    if ran.returncode == JAVA_RAISED:
+    if ran.returncode == JAVA_RAISED and trace_bytes is None:
         raise PipelineError("run", "The code stopped with an error before it returned, so no trace was written:\n"
                             + _tail(output), EXIT_RUN)
-    if ran.returncode != 0 or trace_bytes is None:
+    if ran.returncode not in (0, JAVA_RAISED) or trace_bytes is None:
         raise PipelineError("run", f"The program exited with status {ran.returncode} and wrote no trace." + _printed(output), EXIT_RUN)
     if len(trace_bytes) > TRACE_CAP:
         raise PipelineError("run", TOO_LARGE, EXIT_RUN)
-    return _validated(work, trace_bytes, output, program.warnings, who="the Java adapter")
+    return _validated(work, trace_bytes, output, program.warnings, who="the Java adapter",
+                      error_exit=ran.returncode == JAVA_RAISED)
 
 
 def _stages(runner, work, program, source, source_name, timeout, compile_timeout, limits, sandbox):
@@ -319,11 +330,11 @@ def _stages(runner, work, program, source, source_name, timeout, compile_timeout
     trace_bytes, collected = runner.collect(TRACE_CAP)
     output = ran.output if collected is None else collected
     _check_ran(ran, output, limits, sandbox)
-    if ran.returncode != 0 or trace_bytes is None:
+    if ran.returncode not in (0, CPP_RAISED) or trace_bytes is None:
         raise PipelineError("run", f"The program exited with status {ran.returncode} and wrote no trace." + _printed(output), EXIT_RUN)
     if len(trace_bytes) > TRACE_CAP:
         raise PipelineError("run", TOO_LARGE, EXIT_RUN)
-    return trace_bytes, output
+    return trace_bytes, output, ran.returncode == CPP_RAISED
 
 
 def _execute(runner, timeout, limits, sandbox, why_no_trace=""):

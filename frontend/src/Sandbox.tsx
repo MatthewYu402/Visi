@@ -26,7 +26,7 @@ import { usePlayer } from "./player/usePlayer";
 import { useTheme } from "./theme";
 import type { PlayerAction } from "./player/playback";
 import { diffForStep } from "./trace/diff";
-import { topFrame } from "./trace/types";
+import { isErrorStep, topFrame } from "./trace/types";
 
 /** The keys that run the code, as this platform names them. */
 const RUN_KEYS = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? ["⌘", "Enter"] : ["Ctrl", "Enter"];
@@ -125,6 +125,7 @@ export default function Sandbox({ example, language: routeLanguage, reopen }: { 
                     source={source}
                     language={monacoLanguage(language)}
                     line={step ? topFrame(step).line : null}
+                    failed={trace !== null && step !== null && isErrorStep(trace, state.index)}
                     onChange={setSource}
                     onRun={inputs.start}
                     theme={theme}

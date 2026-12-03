@@ -75,12 +75,12 @@ Reads the Solution's public methods. Nothing is compiled or run, so this is answ
 `method` is optional (the driver then chooses as it does for the CLI). Add `"language": "python"` or `"java"` for a Python or Java Solution. `timeout` is optional, in seconds, and at most 10. An empty field is left out, so an optional extra can stay blank.
 
 ```json
-{"trace": {"version": "0.15", "problem": {"method": "twoSum", ...}, "steps": [...], "result": {...}},
+{"trace": {"version": "0.16", "problem": {"method": "twoSum", ...}, "steps": [...], "result": {...}},
  "output": "what the program printed",
  "warnings": []}
 ```
 
-The trace has passed `tools/check_trace.py` outside the sandbox. `output` is the program's stdout and stderr, up to 64 KB. `warnings` are the driver's notes, such as values passed in order because the example's names did not match.
+The trace has passed `tools/check_trace.py` outside the sandbox. A run whose code stopped with an error after its first step (an exception, a crash, an index out of range) is an answer too, not an error: its trace has `error` and no `result` ([`trace-format.md` §3, Errors](trace-format.md#errors)), and `output` holds the traceback or the failed check. `output` is the program's stdout and stderr, up to 64 KB. `warnings` are the driver's notes, such as values passed in order because the example's names did not match.
 
 ## 3. Errors
 
@@ -92,7 +92,7 @@ Every error is `{"error": {"stage": ..., "message": ...}}`. The message is writt
 | `request` | 413 | The request body is larger than 1 MB. It is refused before it is read |
 | `driver` | 422 | The Solution or the inputs cannot be used: no `class Solution`, a value that is not valid JSON, names that do not match the method |
 | `rewriter` | 422 | The code does not compile. The message is Clang's (naming `solution.cpp`) or javac's (naming `Solution.java`), with the line |
-| `run` | 422 | The program crashed, ran out of time, used too much memory, or wrote no trace. For Python and Java, also an exception the code raised, with the user's own frames |
+| `run` | 422 | The program ran out of time, used too much memory, or wrote no trace: a crash or an exception before the first step, or one the adapter could not catch. With the user's own frames for Python and Java |
 | `compile` | 500 | The generated program did not compile: a bug in the driver or the rewriter |
 | `adapter` | 500 | The Python or Java tracer failed: a bug in the adapter |
 | `validate` | 500 | The trace failed validation: a bug in the runtime, or a trace the code forged |

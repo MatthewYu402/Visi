@@ -180,6 +180,11 @@ export interface Step {
   frames: Frame[];
   /** The traced object's member variables (the Solution's memo, visited, ...), shared by every frame. Absent when it has none. */
   members?: Record<string, Value>;
+  /**
+   * The method's arguments that hold an object, as its caller holds them (v0.16): parameter name to
+   * ref. Every step, or none. An object the method no longer reaches stays in the heap through it.
+   */
+  inputs?: Record<string, RefValue>;
   heap: Record<string, ObjectValue>;
 }
 
@@ -213,19 +218,37 @@ export interface Trace {
   truncated?: boolean;
   /** Present exactly when `truncated` is (v0.15): which limit stopped recording. */
   truncated_by?: "steps" | "size";
+  /** Present only when the code stopped with an error (v0.16); the failing line is the last step's. */
+  error?: TraceError;
+}
+
+/** What the code stopped with (spec §3, Errors): the language's name for it, and its text. Shown as written. */
+export interface TraceError {
+  type: string;
+  message: string;
 }
 
 /**
  * How the run ended (spec §3, Unfinished runs):
  *   returned   the method returned, so `result` is present (it may also be truncated)
  *   truncated  recording stopped at a limit before the method returned (which one: truncatedBy)
- *   stopped    the run ended early for another reason, such as a crash
+ *   error      the code stopped with an error, and `error` says which (v0.16)
+ *   stopped    the run ended early for another reason
  */
-export type RunEnd = "returned" | "truncated" | "stopped";
+export type RunEnd = "returned" | "truncated" | "error" | "stopped";
 
 export function runEnd(trace: Trace): RunEnd {
   if ("result" in trace && trace.result !== undefined) return "returned";
-  return trace.truncated === true ? "truncated" : "stopped";
+  if (trace.truncated === true) return "truncated";
+  return trace.error ? "error" : "stopped";
+}
+
+/**
+ * The step of the line that failed: the last one, in a trace that stopped with an error
+ * (spec §3, Errors). False for every step of any other trace.
+ */
+export function isErrorStep(trace: Trace, index: number): boolean {
+  return runEnd(trace) === "error" && index === trace.steps.length - 1;
 }
 
 /**

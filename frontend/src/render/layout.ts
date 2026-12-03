@@ -32,7 +32,7 @@ const GRAPH_GAP_Y = 72;
 const MARGIN_X = 52;
 const MARGIN_TOP = 46; // a list's tags stack upwards; a tree's or graph's sit side by side
 const MARGIN_TOP_ONE_ROW = 30;
-const MARGIN_BOTTOM = 34; // a list's reversed links curve under it
+const MARGIN_BOTTOM = 44; // a list's reversed links curve under it, and its links forward past other nodes deeper
 const MARGIN_BOTTOM_TREE = 12;
 const MARGIN_BOTTOM_GRAPH = 32; // a graph's tags can sit under a node
 

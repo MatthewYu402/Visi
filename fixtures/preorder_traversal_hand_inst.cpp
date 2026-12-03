@@ -107,6 +107,7 @@ int main() {
 
   // root = [1, null, 2, 3]: 1 has no left child and right child 2, and 2 has left child 3.
   TreeNode *root = new TreeNode(1, nullptr, new TreeNode(2, new TreeNode(3), nullptr));
+  trace::inputs(trace::var("root", root));  // the argument as main holds it (trace-format.md, Inputs)
   vector<int> answer = Solution().preorderTraversal(root);
 
   trace::write_result(answer);

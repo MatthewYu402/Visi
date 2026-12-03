@@ -58,15 +58,28 @@ class Python(unittest.TestCase):
             code, output = check_trace("--equals", FIXTURES / "two-sum.python.trace.json", out)
             self.assertEqual(code, 0, output)
 
-    def test_an_exception_shows_the_users_traceback(self):
+    def test_an_exception_keeps_the_trace_and_shows_the_users_traceback(self):
+        ran = run(solution("        print('before')\n        return [1][n]"), "n = 3", language="python")
+        self.assertEqual(ran.trace["error"], {"type": "IndexError", "message": "list index out of range"})
+        self.assertNotIn("result", ran.trace)
+        self.assertEqual(ran.trace["steps"][-1]["frames"][-1]["line"], 4)
+        self.assertIn('File "solution.py", line 4', ran.output)
+        self.assertIn("before", ran.output)
+        self.assertNotIn("tracer.py", ran.output)
+
+    def test_an_exception_before_the_first_step_writes_no_trace(self):
         with self.assertRaises(PipelineError) as caught:
-            run(solution("        print('before')\n        return [1][n]"), "n = 3", language="python")
+            run("class Solution:\n    def __init__(self):\n        raise ValueError('no')\n    def f(self, n: int) -> int:\n        return n\n",
+                "n = 3", language="python")
         self.assertEqual(caught.exception.exit_code, EXIT_RUN)
-        message = str(caught.exception)
-        self.assertIn("IndexError", message)
-        self.assertIn('File "solution.py", line 4', message)
-        self.assertIn("before", message)
-        self.assertNotIn("tracer.py", message)
+        self.assertIn("ValueError", str(caught.exception))
+
+    def test_a_node_argument_is_an_input_at_every_step(self):
+        source = ("class Solution:\n    def f(self, head: Optional[ListNode]) -> None:\n        first = head\n"
+                  "        head = head.next\n        first.next = None\n")
+        trace = run(source, "head = [1,2]", language="python").trace
+        self.assertTrue(all(s["inputs"] == {"head": {"kind": "ref", "id": "n1"}} for s in trace["steps"]))
+        self.assertIn("n1", trace["steps"][-1]["heap"])
 
     def test_syntax_error_is_bad_input(self):
         with self.assertRaises(PipelineError) as caught:

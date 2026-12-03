@@ -79,7 +79,7 @@ Everything that comes out of the sandbox is treated as **untrusted data**. The u
 
 | Area | State |
 |---|---|
-| Trace format, schema, and golden fixtures | v0.15. Six problems (Two Sum, Reverse Linked List, iterative preorder, Clone Graph, Maximum Depth, Subsets), each in C++, Python, and Java, with the other languages' traces matching the C++ one call by call |
+| Trace format, schema, and golden fixtures | v0.16. Six problems (Two Sum, Reverse Linked List, iterative preorder, Clone Graph, Maximum Depth, Subsets), each in C++, Python, and Java, with the other languages' traces matching the C++ one call by call |
 | C++ adapter | Header-only runtime, a Clang LibTooling rewriter that instruments a plain Solution without adding lines, and a driver that rebuilds the harness the LeetCode format assumes |
 | Python adapter | `sys.settrace` for the steps and a syntax-tree rewrite for what each line evaluated, on Python 3.12 |
 | Java adapter | Source instrumentation on the JDK's own parser, compiled with javac in the same JVM, on JDK 21 |
@@ -242,7 +242,7 @@ Numbers are plain JSON whenever JavaScript can read them back exactly, as the ki
 
 `int` is for integers outside ±(2^53 − 1), which `JSON.parse` would silently round. `float` is for `NaN`, `Infinity`, and `-Infinity`, which JSON has no syntax for, and for whole floats like `3.0`, which a bare `3` would turn into an int. See [numbers JSON cannot carry exactly](trace-format.md#numbers-json-cannot-carry-exactly).
 
-A trace also says how the run ended. `result` is present only when the method returned, and `"truncated": true` appears only when recording stopped at a limit, with `truncated_by` saying which: the 2,000-step limit (`"steps"`) or the 10 MB size budget (`"size"`). At a limit the adapter writes the trace straight away, so a solution stuck in an infinite loop still gives you a trace to step through instead of only a timeout. See [unfinished runs](trace-format.md#unfinished-runs).
+A trace also says how the run ended. `result` is present only when the method returned, and `"truncated": true` appears only when recording stopped at a limit, with `truncated_by` saying which: the 2,000-step limit (`"steps"`) or the 10 MB size budget (`"size"`). At a limit the adapter writes the trace straight away, so a solution stuck in an infinite loop still gives you a trace to step through instead of only a timeout. When the code stops with an error (an exception, a crash, an index one past the end), the trace keeps the steps up to the failing line and says what the error was in `error`. See [unfinished runs](trace-format.md#unfinished-runs) and [errors](trace-format.md#errors).
 
 When the method returns a pointer, `result` is a `ref`, and the objects it points to come in a top-level `result_heap` with the same shape as a step's `heap` and the same ids. A `void` method that returned has `"result": null`, and the problem metadata says `"returns": {"type": "void"}`, which tells it apart from a returned null pointer. See [the return value](trace-format.md#the-return-value).
 
@@ -262,6 +262,8 @@ For linked structures (trees, linked lists, graphs) the trace uses Python Tutor'
   }
 }
 ```
+
+A step also carries `inputs`, the method's node arguments as the caller holds them, so a node the method no longer reaches (Reorder List's first node, once `head` has moved on) stays in the heap, and a `void` method's answer can be drawn. See [inputs](trace-format.md#inputs).
 
 The frontend recognizes a tree by shape (an object with `val`, `left`, and `right`), or from a hint in the problem metadata such as "this parameter is a `TreeNode`". See [value model](trace-format.md#5-the-value-model) and [steps](trace-format.md#6-steps).
 

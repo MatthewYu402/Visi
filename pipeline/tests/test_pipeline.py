@@ -93,10 +93,45 @@ class Failures(unittest.TestCase):
         self.assertTrue(trace["truncated"])
         self.assertNotIn("result", trace)
 
-    def test_crash(self):
-        error = self.fails(solution("        int* p = nullptr;\n        if (n > 0) p = nullptr;\n        return *p + n;"))
-        self.assertEqual((error.stage, error.exit_code), ("run", EXIT_RUN))
-        self.assertIn("crashed", str(error))
+    def test_a_crash_keeps_the_trace(self):
+        # trace-format.md, Errors: the steps up to the line that crashed, with the error.
+        trace = run(solution("        int* p = nullptr;\n        if (n > 0) p = nullptr;\n        return *p + n;"), "n = 3").trace
+        self.assertEqual(trace["error"]["type"], "Segmentation fault")
+        self.assertNotIn("result", trace)
+        self.assertEqual(trace["steps"][-1]["frames"][-1]["line"], 6)
+
+    def test_an_index_past_the_end_is_an_error(self):
+        # operator[] is checked (prelude_common.hpp), so an off-by-one aborts instead of reading on.
+        result = run(solution("        int total = 0;\n        for (int i = 0; i <= (int) nums.size(); i++) {\n"
+                              "            total += nums[i];\n        }\n        return total;", "int f(vector<int>& nums)"),
+                     "nums = [3,1,4]")
+        self.assertEqual(result.trace["error"]["type"], "Aborted")
+        self.assertEqual(result.trace["steps"][-1]["frames"][-1]["line"], 6)
+        self.assertEqual(result.trace["steps"][-1]["frames"][-1]["locals"]["i"], 3)
+        self.assertIn("__n < this->size()", result.output)
+
+    def test_an_exception_keeps_the_trace(self):
+        trace = run(solution("        vector<int> v(2);\n        return v.at(n);"), "n = 3").trace
+        self.assertEqual(trace["error"]["type"], "std::out_of_range")
+        self.assertIn("which is 3", trace["error"]["message"])
+
+    def test_a_crash_before_the_first_step_is_still_an_error(self):
+        # A crash in main, before the method runs, leaves no step to keep.
+        error = self.fails(solution("        return n;", "int f(vector<int>& nums, int n)"), "nums = [1], n = 1, extra = 2")
+        self.assertEqual(error.exit_code, EXIT_INPUT)
+
+    def test_a_node_argument_is_an_input_until_it_is_deleted(self):
+        # `old` goes out of scope with the delete, so no local is left pointing at the freed node
+        # (a local that does is a known limit: docs/native-tracing.md §8).
+        source = ("/**\n * struct ListNode { int val; ListNode *next; ListNode(int x) : val(x), next(nullptr) {} };\n */\n"
+                  "class Solution {\npublic:\n    ListNode* f(ListNode* head) {\n        ListNode* rest = head->next;\n"
+                  "        {\n            ListNode* old = head;\n            head = rest;\n            delete old;\n        }\n"
+                  "        return rest;\n    }\n};\n")
+        trace = run(source, "head = [1,2]").trace
+        inputs = [s.get("inputs") for s in trace["steps"]]
+        self.assertEqual(inputs[0], {"head": {"kind": "ref", "id": "n1"}})
+        self.assertIsNone(inputs[-1])  # deleted: the caller's pointer points at nothing
+        self.assertEqual(trace["result"], {"kind": "ref", "id": "n2"})
 
     def test_time_limit(self):
         # A loop inside a lambda is not instrumented, so it records no step and the step cap

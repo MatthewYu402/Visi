@@ -1,5 +1,5 @@
 # Trace Format Specification
-> **Status:** Beta (Visi 1.0.0-beta.1) · trace format v0.15
+> **Status:** Beta (Visi 1.0.0-beta.1) · trace format v0.16
 > **Related:** [`native-tracing.md`](native-tracing.md) and [`dap.md`](dap.md) (how adapters produce traces), [`schema/trace.schema.json`](../schema/trace.schema.json) (the machine-readable contract), [`fixtures/two-sum.trace.json`](../fixtures/two-sum.trace.json) (golden trace)
 
 Suppose we built the visualizer without a trace format. The C++ backend sends the frontend whatever is easiest to produce, say a raw dump of `std::unordered_map` internals.
@@ -58,7 +58,7 @@ A trace is one JSON object:
 
 ```json
 {
-  "version": "0.15",
+  "version": "0.16",
   "language": "cpp",
   "problem": { ... },
   "indexes": { ... },
@@ -79,12 +79,14 @@ A trace is one JSON object:
 | `result_heap` | Optional. The objects `result` refers to, in the same shape as a step's `heap`. Present only when `result` contains a `ref` ([The return value](#the-return-value)) |
 | `truncated` | Optional. Present only as `true`, when recording stopped at a limit ([Section 6](#limits)). Never `false` |
 | `truncated_by` | Present exactly when `truncated` is: which limit stopped recording, `"steps"` (the step limit) or `"size"` (the size budget) ([Section 6](#limits)) |
+| `error` | Optional. Present only when the user's code stopped with an error: an exception it did not catch, or a crash. What the error was, as `type` and `message` ([Errors](#errors)). Never with `result` or `truncated` |
 
 #### Unfinished runs
-Two top-level fields describe how the run ended. Each is written only when it has something to say:
+Three top-level fields describe how the run ended. Each is written only when it has something to say:
 
 - **`result` is present only when the method returned.** If the run was truncated at the step limit, crashed, or was killed, there is no return value, so the field is left out. It is never filled with `null` as a placeholder, because `null` is a real return value ("no value", see [Primitives](#primitives)).
 - **`truncated` is present only as `true`.** A trace that was not truncated leaves the field out. `"truncated": false` is invalid.
+- **`error` is present only when the code stopped with an error** ([Errors](#errors)). A run with an error has no `result` and is not truncated.
 - **`truncated_by` says which limit it was**, and is present exactly when `truncated` is: `"steps"` when recording reached the step limit, `"size"` when the steps reached the size budget. The two have different causes (usually an infinite loop, and an input too large to trace in full), and a reader is told different things about each.
 
 An absent `result` does **not** mean a wrong answer. A wrong solution still returns a value, and that value is the `result`. The visualizer has no expected answer to compare against.
@@ -93,8 +95,29 @@ An absent `result` does **not** mean a wrong answer. A wrong solution still retu
 |---|---|---|
 | present | absent | The method returned. This is the normal case |
 | absent | `true` | Recording stopped at a limit before the method returned: at the step limit (`truncated_by: "steps"`), usually an infinite loop, or at the size budget (`"size"`), an input too large, or recursion too deep, to trace in full |
-| absent | absent | The run ended early for another reason, such as a crash. The format allows this, but it does not yet require adapters to produce a trace here |
+| absent | absent | The code stopped with an error, and `error` says what it was ([Errors](#errors)). A trace with no `error` either is a run that ended early for a reason the adapter could not catch |
 | present | `true` | Recording stopped at the limit, the adapter let the program run on, and the method returned |
+
+#### Errors
+A bug that stops the program is exactly when a reader most needs the steps: an index one past the end, a null pointer followed, recursion that never stops. So an adapter keeps the steps recorded so far and writes the trace when the user's code stops with an error, instead of writing nothing:
+
+```json
+{
+  "steps": [ ... ],
+  "error": {"type": "IndexError", "message": "list index out of range"}
+}
+```
+
+| Field | Description |
+|---|---|
+| `type` | What kind of error it was, as the language names it: an exception's class (`IndexError`, `java.lang.ArrayIndexOutOfBoundsException`, `std::out_of_range`) or, for a crash, the signal's name in words (`Segmentation fault`) |
+| `message` | The error's own text (may be empty). An adapter may add one sentence that says what the error usually means, for a crash whose own text says nothing |
+
+- **The failing line is the last step's.** A step is taken before its line runs, so the last step's top frame is on the line that was running when the error happened, with every call in progress. A call that ends by an exception has no return step ([Return steps](#return-steps)), so the frames are as they were at that line. No field repeats the line.
+- **`result` is absent, and `truncated` is too.** The method did not return. A trace never has `error` with either.
+- **Only the user's code.** An error the adapter itself hit (a bug in the tracer) writes no trace. An error before the first step (building the arguments) writes no trace either, since a trace has at least one step.
+- **Best effort for crashes.** An adapter writes the trace from inside a crash only as far as the language allows. A C++ program that corrupts memory may crash again while the trace is written, and then there is no trace; the run ends in an error, as before v0.16.
+- **Not every bug is an error.** Reading past the end of an array is undefined behavior in C++, not an error; it may return garbage and carry on. The C++ adapter turns the common case into an error by checking `operator[]` of `vector`, `string`, and `deque` ([`adapters/cpp.md`](adapters/cpp.md)). A raw array is not checked.
 
 #### The return value
 `result` is a normalized value like any other, with two cases that need more than the value itself.
@@ -383,7 +406,8 @@ A step is one snapshot of program state: the call stack, and the objects every f
 | `step` | Zero-based index |
 | `frames` | The call stack: one frame per function call in progress, **bottom to top**, so the last frame is the one running. Never empty |
 | `members` | Optional. The [member variables](#members) of the object whose methods are traced (the `Solution`), name to value: written once per step, shared by every frame |
-| `heap` | Objects referenced by `ref`s anywhere in this step: in any frame's `locals` or `return_value`, or in `members` (may be empty) |
+| `inputs` | Optional. The method's [arguments that hold an object](#inputs), as its caller holds them: parameter name to `ref`. Written once per step |
+| `heap` | Objects referenced by `ref`s anywhere in this step: in any frame's `locals` or `return_value`, in `members`, or in `inputs` (may be empty) |
 
 ### Frames
 
@@ -448,6 +472,37 @@ public:
 - **One object.** The object whose method the driver calls. Objects of other classes the solution creates are values like any other (an `object` in the heap, through a `ref`).
 - **A local hides a member of the same name.** A `read` outcome and `indexes` name their container by name, so either may name a member (`memo[n]` reads the member `memo`, `dp[i]` pairs `i` with the member `dp`) when no local of that frame has the name. A read of a member that a local of the same name hides (`this->nums[1]` beside a parameter `nums`) is left out, since its target would name the local.
 
+### Inputs
+The driver builds the input and holds it while the method runs, as LeetCode's own harness does. A method that moves its parameter loses its hold on the input, but the caller does not:
+
+```cpp
+void reorderList(ListNode* head) {
+    ...
+    head = left_next;   // the node that was head is still the start of the caller's list
+}
+```
+
+A heap that held only what the frames reach would drop node 1 here, and a `void` method's answer, the input it changed, could not be drawn. A step therefore has one `inputs` object beside `frames`: each parameter that holds an object, as the caller holds it, and the heap holds everything the inputs reach.
+
+```json
+{
+  "step": 38,
+  "frames": [
+    {"id": "f1", "function": "reorderList", "line": 30,
+     "locals": {"head": {"kind": "ref", "id": "n3"}}}
+  ],
+  "inputs": {"head": {"kind": "ref", "id": "n1"}},
+  "heap": {"n1": {...}, "n2": {...}, "n3": {...}, "n4": {...}}
+}
+```
+
+- **Refs only.** An input is written only when the argument holds an object: a pointer or a reference to a node (`ListNode`, `TreeNode`, a `Node` from the comment). Numbers, strings, and containers are left out: a container the method changes is the parameter itself, and a frame already shows it. An argument that is `null` is left out.
+- **Names are the parameters'.** The key is the parameter's name in `problem.params`, so it can be the same as a local of the bottom frame. While the method has not moved its parameter, the input and that local are the same `ref`.
+- **Every step, or none.** The driver holds the input for the whole run, so a trace with an input writes it at every step. A trace with none writes no `inputs` anywhere, never `{}`.
+- **After every frame and the members**, so adding inputs changes no id a frame gets: an object reached only through an input gets the next id when it is first written.
+- **An input that was freed is left out.** In C++, a method can `delete` the node its caller holds (Delete Node in a BST deleting the root). The caller's pointer then points at nothing, so from that step on the input is not written.
+- **Not in `result_heap`.** The return step has the inputs as they are when the method returns, which is the answer of a `void` method ([The return value](#the-return-value)).
+
 ### Return steps
 Every step is taken before its line runs, so a value being returned would never be seen: the frame is gone by the next step, and the caller's variable has silently changed. Each call therefore ends with one **return step**:
 
@@ -462,7 +517,7 @@ Every step is taken before its line runs, so a value being returned would never 
 
 `return_value` follows the same rule as `result`: present only when it says something. It is never `null` as a placeholder. A frame without it has not returned yet.
 
-A call that ends by an exception has no return step. Exceptions are rare in these solutions and the format does not model them yet.
+A call that ends by an exception has no return step. An exception the code does not catch ends the run with an [error](#errors).
 
 ### Outcomes
 A step is taken before its line runs, so it shows what a line is about to do, never what the line did. The next step shows the new locals, but not why the program went where it went: a condition that was false leaves no trace of itself, and a store into `numMap[nums[i]]` changes a map without saying which entry the line wrote. The top frame's `outcomes` records what its line evaluated, so the frontend can show `if (numMap.count(complement))  →  false` without guessing.
@@ -538,7 +593,7 @@ This is an excerpt of [`fixtures/two-sum.trace.json`](../fixtures/two-sum.trace.
 
 ```json
 {
-  "version": "0.15",
+  "version": "0.16",
   "language": "cpp",
   "problem": {
     "method": "twoSum",
@@ -601,6 +656,8 @@ Adapters must:
 18. Write `indexes` from what the source subscripts, never from names or values ([Indexes](#indexes)). Leave it out when no function indexes a container.
 19. Write a `read` outcome for each cell or entry of a local container or member, or character of a local string, the line read for its value ([Outcomes](#outcomes)), with the position (`at`) or key (`key`) it was read at, at most 16 per step. Never re-evaluate the user's code to find out where: if the position cannot be known without that, leave the read out.
 20. Write the traced object's mutable member variables as the step's `members`, at every step once one of its methods has been called, or nowhere when it has none ([Members](#members)).
+21. Write the method's object arguments as the caller holds them as the step's `inputs`, at every step, and keep what they reach in the heap ([Inputs](#inputs)). Leave an input out once its object is freed.
+22. When the user's code stops with an error after the first step, write the trace with `error` and without `result` ([Errors](#errors)).
 
 ### What is a bug and what is not
 Two adapters running the same algorithm may legitimately produce different traces
@@ -644,6 +701,10 @@ Two adapters running the same algorithm may legitimately produce different trace
 - **While the major version is 0**, any minor bump may break compatibility, so the frontend accepts only the `0.x` versions it was built for.
 
 History:
+- **v0.16**:
+  - Adds the optional `inputs` on a step: the method's arguments that hold an object, as the caller holds them, so an object the method no longer reaches stays in the heap ([Inputs](#inputs)).
+  - Adds the optional top-level `error`: the run stopped with an error, and the trace keeps the steps up to the failing line ([Errors](#errors)).
+  - Every valid v0.15 trace is still valid once its `version` is changed.
 - **v0.15**:
   - Adds the size budget beside the step limit: adapters stop recording once the steps reach 10 MB of JSON text, and write the trace so far ([Limits](#limits)).
   - Adds `truncated_by`, present exactly when `truncated` is: `"steps"` or `"size"`.

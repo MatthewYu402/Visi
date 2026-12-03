@@ -80,6 +80,8 @@ def generate(source, example, method_name=None):
         lines += ["      " + s for s in statements]
         lines.append(f"      {jparam.ctype} {p['name']} = {expr};")
     args = ", ".join(p["name"] for p in params)
+    # The arguments that hold a node, as the caller holds them (trace-format.md, Inputs)
+    inputs = ", ".join(f'"{p["name"]}", {p["name"]}' for p in params if p["type"] in names)
     target = "Solution" if getattr(method, "static", False) else "solution"
     call = ([f"      {target}.{method.name}({args});", "      lvtrace.Trace.finishVoid();"] if returns == "void"
             else [f"      Object answer = {target}.{method.name}({args});", "      lvtrace.Trace.finish(answer);"])
@@ -92,6 +94,7 @@ def generate(source, example, method_name=None):
         *lines,
         "      Solution solution = new Solution();",
         "      lvtrace.Trace.start(solution);",
+        *([f"      lvtrace.Trace.inputs({inputs});"] if inputs else []),
         *call,
         "    } catch (Throwable t) {",
         "      lvtrace.Trace.failed(t);",

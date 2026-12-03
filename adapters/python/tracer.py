@@ -38,7 +38,7 @@ import os
 import sys
 from collections import deque
 
-VERSION = "0.15"
+VERSION = "0.16"
 LANGUAGE = "python"
 MAX_STEPS = 2000
 MAX_SIZE = 10 * 1024 * 1024  # characters of the steps' JSON text (spec §6, Limits)
@@ -98,14 +98,16 @@ class Tracer:
         self.sizes = []  # characters of each step's JSON text, the last one measured again once it is final
         self.steps, self.stack = [], []
         self.solution = None
+        self.inputs = {}  # parameter name -> the object the driver passed, as the caller holds it (spec §6, Inputs)
         self.next_frame = 1
         self.object_ids, self.container_ids, self.alive = {}, {}, []
         self.ints, self.indexable, self.indexable_members, self.ran = {}, {}, set(), set()
 
     # ------------------------------------------------------------------ settrace
 
-    def start(self, solution):
+    def start(self, solution, inputs=None):
         self.solution = solution
+        self.inputs = dict(inputs or {})
         sys.settrace(self._global)
 
     def stop(self):
@@ -130,6 +132,8 @@ class Tracer:
         except TraceError as error:
             self._fail(str(error), 1)
         except RecursionError:  # the user's calls left the tracer no room: the same limit their code would hit
+            self.stop()
+            self.write_error("RecursionError", "maximum recursion depth exceeded")
             self._fail("RecursionError: maximum recursion depth exceeded\n" + RECURSION_HINT, 1)
         except Exception as error:  # a bug here: an exception escaping would silently turn tracing off
             self._fail(f"Internal error in the Python tracer: {type(error).__name__}: {error}", EXIT_ADAPTER)
@@ -191,6 +195,9 @@ class Tracer:
         members = self._members()
         if members is not None:
             roots.append(("members", members))
+        inputs = {name: v for name, v in self.inputs.items() if snap.kind(v) == "object"}
+        if inputs:
+            roots.append(("members", inputs))
         snap.count(roots)
         for f in self.stack:
             entry = {"id": f.id, "function": f.function, "line": line if f is top else f.frame.f_lineno,
@@ -203,6 +210,8 @@ class Tracer:
             written = {name: v for name, v in ((n, snap.member(n, v)) for n, v in members.items()) if v is not _OMIT}
             if written:
                 step["members"] = written
+        if inputs:  # after every frame and the members, so no frame's ids change
+            step["inputs"] = {name: snap.ref(v) for name, v in inputs.items()}
         step["heap"] = snap.heap
         # The size budget: a step that would take the steps past it is not recorded. The
         # previous step is measured again first, since outcomes were added to it after it was taken.
@@ -374,7 +383,17 @@ class Tracer:
                         entry.append(container)
         return out
 
-    def write(self, *, truncated=False, result=None, returned=False):
+    def write_error(self, kind, message):
+        """The user's code stopped with an error: the trace so far, with `error` (spec §3, Errors).
+        Writes nothing before the first step, since a trace has at least one."""
+        if not self.steps:
+            return
+        try:
+            self.write(error={"type": kind, "message": message})
+        except (RecursionError, MemoryError, OSError):
+            pass  # no room left to write it: the run ends as an error without a trace
+
+    def write(self, *, truncated=False, result=None, returned=False, error=None):
         """truncated: False, or the limit that stopped recording ("steps" or "size")."""
         doc = {"version": VERSION, "language": LANGUAGE, "problem": self.problem}
         indexes = self._indexes()
@@ -390,6 +409,8 @@ class Tracer:
         if truncated:
             doc["truncated"] = True
             doc["truncated_by"] = truncated if isinstance(truncated, str) else "steps"
+        if error is not None:
+            doc["error"] = error
         text = _text(doc)
         with open(self.out, "w", encoding="utf-8") as fh:
             fh.write(text)

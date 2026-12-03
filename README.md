@@ -35,7 +35,8 @@ It works with `Solution` classes in the LeetCode format, including the commented
 - **Choose how a 2D array is drawn**: as a grid, a graph from an adjacency list, edge list, or matrix, or intervals on a number line.
 - **See when two names are one container** (`dp = [[0] * 3] * 3` in Python, an array passed down a recursion in Java), with a note under the card.
 - **Open one of eight example problems** from the Examples menu in each of the three languages, or from the home page.
-- **Read what the program printed** in the Output tab, and the error with its stage when a run fails (a compile error at your line, an exception, a time limit).
+- **Step up to the line that failed** when the code stops with an error (an exception, a crash, an index one past the end): the steps before it are kept, and the failing line is marked with the error.
+- **Read what the program printed** in the Output tab, and the error with its stage when a run fails (a compile error at your line, a time limit).
 - **Work in a dark or a light theme.**
 
 Every run is a stranger's code, so it runs in a locked-down container under gVisor with no network and strict limits ([`docs/sandboxing.md`](docs/sandboxing.md)), and its trace is validated against the schema outside that container before the page sees it.
@@ -167,7 +168,8 @@ Plans and bugs are tracked in [GitHub issues](https://github.com/MatthewYu402/Le
 - **A run stops recording at 2,000 steps, or once the trace reaches 10 MB.** The steps up to that point are still shown, and the page says which limit it was. Every step holds every value, so a large input (thousands of numbers) or recursion hundreds of calls deep reaches the size limit in a few hundred steps; a long loop reaches the step limit.
 - **Lambdas are not traced** in C++ or Java, nor lambdas, generators, and comprehensions in Python: their lines take no steps of their own. Recursion written as a recursive lambda (`function<void(int)> dfs = [&](...)`) shows no calls.
 - **C++ does not mark shared containers.** A `vector<int>&` passed down a recursion is drawn correctly in every frame, but without the note that the frames hold one container ([`docs/adapters/cpp.md`](docs/adapters/cpp.md) §10).
-- **A C++ pointer that does not point at a live object** (dangling or uninitialized) is followed as if it were valid ([`docs/adapters/cpp.md` §3.7](docs/adapters/cpp.md#37-limits-of-address-identity)).
+- **A C++ pointer that does not point at a live object** (dangling or uninitialized) is followed as if it were valid ([`docs/adapters/cpp.md` §3.7](docs/adapters/cpp.md#37-limits-of-address-identity)). A local left pointing at a node the code deleted (`delete root;` before `return`) usually crashes the tracer; the steps before it are kept, with an error that says so.
+- **C++ checks indexes on `vector`, `string`, and `deque` only.** An index past the end of one stops the run with an error at that line; a raw array (`int a[3]`) is not checked.
 - **Where use decides the kind** is an open question: a Python list used through `heapq` is drawn as a priority queue, and a Java `Deque` used only through push, pop, and peek as a stack ([`docs/trace-format.md` §5](docs/trace-format.md#where-use-decides-the-kind)).
 - **Hints are not inferred for locals.** A 2D-array parameter starts on the drawing its name and example suggest; a local starts as a grid or rows, and the card's View menu switches it.
 - **The three languages' traces differ where the languages do**: step counts, hash-map order, and containers C++ declares without a value. [`tools/compare_traces.py`](tools/compare_traces.py) checks that they agree on everything else.

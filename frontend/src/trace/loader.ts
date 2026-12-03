@@ -1,12 +1,13 @@
 import type { Trace } from "./types";
 
 /** The trace version this frontend is built for. Spec §9: while the major is 0, every minor may break. */
-export const SUPPORTED_VERSION = "0.15";
+export const SUPPORTED_VERSION = "0.16";
 /**
- * Every version it reads. v0.15 only added the size budget and `truncated_by`, so a v0.14
- * trace draws the same; a truncated one is read as stopped at the step limit (truncatedBy).
+ * Every version it reads. v0.16 only added the optional `inputs` and `error`, and v0.15 the size
+ * budget and `truncated_by`, so a v0.15 or v0.14 trace draws the same; a truncated v0.14 one is
+ * read as stopped at the step limit (truncatedBy).
  */
-export const SUPPORTED_VERSIONS: readonly string[] = [SUPPORTED_VERSION, "0.14"];
+export const SUPPORTED_VERSIONS: readonly string[] = [SUPPORTED_VERSION, "0.15", "0.14"];
 
 export type LoadResult = { ok: true; trace: Trace } | { ok: false; error: string };
 
@@ -35,7 +36,7 @@ export function checkTrace(data: unknown): LoadResult {
   const { version } = data;
   if (typeof version !== "string") return fail("Trace has no version string.");
   if (!SUPPORTED_VERSIONS.includes(version)) {
-    return fail(`Unsupported trace version "${version}". This frontend reads versions ${SUPPORTED_VERSIONS.join(" and ")} only.`);
+    return fail(`Unsupported trace version "${version}". This frontend reads versions ${listed(SUPPORTED_VERSIONS)} only.`);
   }
 
   if (!isRecord(data.problem) || !Array.isArray(data.problem.params)) {
@@ -65,4 +66,9 @@ function fail(error: string): LoadResult {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** "a and b", or "a, b, and c". */
+function listed(items: readonly string[]): string {
+  return items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 }

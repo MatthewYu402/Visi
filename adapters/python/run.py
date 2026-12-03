@@ -11,7 +11,8 @@ trace to TRACE_OUT.
 
 Exit status:
     0   the trace was written (with a result, or truncated at the step limit)
-    1   the user's code raised an exception, or cannot be traced; the reason is printed
+    1   the user's code raised an exception, or cannot be traced; the reason is printed. When it
+        raised after the first step, the trace so far is written too, with `error`
     3   a bug in this adapter, or input the driver should have refused
 """
 
@@ -91,11 +92,14 @@ def main(work):
     except BaseException as error:
         return failed(error)
 
-    tracer.start(solution)
+    params = [p["name"] for p in spec["problem"]["params"]]
+    tracer.start(solution, inputs=dict(zip(params, args)))
     try:
         answer = method(*args)
     except BaseException as error:
         tracer.stop()
+        if not isinstance(error, TraceError):
+            tracer.write_error(type(error).__name__, str(error))
         return failed(error)
     tracer.stop()
     try:

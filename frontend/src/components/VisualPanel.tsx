@@ -6,7 +6,8 @@ import { operation } from "../render/ops";
 import { selectRenderer } from "../render/registry";
 import { callsCardKind, callTree } from "../trace/calls";
 import type { StepDiff } from "../trace/diff";
-import { isContainer, isReturning, readsOf, topFrame, type Hint, type Step, type Trace, type Value } from "../trace/types";
+import { inputId } from "../trace/heap";
+import { isContainer, isErrorStep, isReturning, readsOf, returnsVoid, runEnd, topFrame, type Hint, type Step, type Trace, type Value } from "../trace/types";
 import { CallStackCard } from "./CallStackCard";
 import { callLayout, RecursionTree } from "./RecursionTree";
 import { RunningCanvas } from "./RunningCanvas";
@@ -98,15 +99,20 @@ export function VisualPanel({ trace, step, diff, notice, runKeys = ["Ctrl", "Ent
     ([name, v]) => !(name in locals) && (typeof v === "string" ? views.strings.has(`#members/${name}`) : drawnHere(name, v)),
   );
   const last = step.step === trace.steps.length - 1;
-  const resultId = last ? refId(trace.result) : null;
+  // A void method's answer is the input it changed (spec §3): on the last step its nodes are drawn
+  // as the result, from the caller's hold on them.
+  const voidAnswer = last && runEnd(trace) === "returned" && returnsVoid(trace.problem) ? inputId(step) : null;
+  const resultId = last ? (refId(trace.result) ?? voidAnswer) : null;
   const reads = readsOf(frame);
+  // The step of the line the code stopped with an error on (v0.16): the last one.
+  const failed = isErrorStep(trace, step.step);
   // Containers reached from more than one place this step (v0.14 ids): each card notes its own.
   const shared = sharedPlaces(step);
   const ctxBase = { locals, heap: step.heap, indexes: trace.indexes?.[frame.function], steady: views.steady.get(frame.function) };
   const linked = shownComponents(step, views.layout);
   const nulls = nullPointers(step, views.layout);
   const params = new Set(views.calls.calls.get(frame.id)?.params ?? []);
-  const heapProps = { step, diff: diff?.heap ?? null, layout: views.layout, resultId, params };
+  const heapProps = { step, diff: diff?.heap ?? null, layout: views.layout, resultId, resultIsInput: voidAnswer !== null, params };
   const callsCard =
     views.callsKind === "tree" ? "tree" : views.callsKind === "stack" && showCalls && step.frames.length > 1 ? "stack" : null;
   // Every container card of this step, the running call's then the members, with the drawing it
@@ -129,10 +135,10 @@ export function VisualPanel({ trace, step, diff, notice, runKeys = ["Ctrl", "Ent
 
   return (
     <div className="canvas canvas-filled">
-      <div className="line-strip" aria-live="polite">
+      <div className={failed ? "line-strip line-strip-error" : "line-strip"} aria-live="polite">
         <span className="line-strip-bar" aria-hidden="true" />
         <span>
-          Line <span className="line-strip-number">{frame.line}</span> {isReturning(frame) ? "is returning" : "runs next"}
+          Line <span className="line-strip-number">{frame.line}</span> {failed ? `stopped with ${trace.error?.type ?? "an error"}` : isReturning(frame) ? "is returning" : "runs next"}
         </span>
       </div>
       <div className="cards">

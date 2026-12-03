@@ -69,6 +69,7 @@ int main() {
 
   // root = [3, 9, 20, null, null, 15, 7]: 3 has children 9 and 20, and 20 has children 15 and 7.
   TreeNode *root = new TreeNode(3, new TreeNode(9), new TreeNode(20, new TreeNode(15), new TreeNode(7)));
+  trace::inputs(trace::var("root", root));  // the argument as main holds it (trace-format.md, Inputs)
   int answer = Solution().maxDepth(root);
 
   trace::write_result(answer);

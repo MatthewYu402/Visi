@@ -7,6 +7,7 @@ Usage (from the repository root):
   python3 tools/check_trace.py --expect-truncated out.json
   python3 tools/check_trace.py --expect-result-heap out.json
   python3 tools/check_trace.py --expect-void out.json
+  python3 tools/check_trace.py --expect-error out.json
 
 Every file is always:
   - loaded as JSON, rejecting the bare tokens NaN, Infinity and -Infinity,
@@ -33,6 +34,8 @@ Every file is always:
         function), unless the trace is truncated, and no local is listed as
         indexing itself. Whether the locals appear in its frames is not
         checked: an index declared in a loop that never runs never does
+      inputs (since v0.16): each names a parameter of the method, and one left
+        out of a step (its object was freed) never comes back
       shared containers (since v0.14): a container id appears at two or more
         places in its step (frames' locals and return values, members, inside
         other values, objects' fields in the heap), or in the result and
@@ -62,6 +65,7 @@ Options add checks:
                       fits in the 10 MB budget.
   --expect-result-heap  "result" contains a ref and "result_heap" is present.
   --expect-void       problem.returns.type is "void" and "result" is null.
+  --expect-error      "error" is present and "result" is absent.
 
 Prints one verdict line per file (OK or FAIL, with the reason) and a summary.
 Exits 0 if every file passed, 1 if any failed, 2 on bad arguments.
@@ -280,7 +284,7 @@ def check_refs(doc):
                 raise CheckError(f'{where}: ref "{ref}" names no object in {"its heap" if heap else "any heap (there is none)"}')
 
     for i, step in enumerate(doc["steps"]):
-        missing([step["frames"], step.get("members", {})], step["heap"], f"$.steps[{i}]")
+        missing([step["frames"], step.get("members", {}), step.get("inputs", {})], step["heap"], f"$.steps[{i}]")
     if "result" in doc:
         missing(doc["result"], doc.get("result_heap", {}), "$.result")
 
@@ -516,6 +520,29 @@ def check_result_heap(doc):
         raise CheckError('"result_heap" is absent')
 
 
+def check_inputs(doc):
+    """Inputs (since v0.16): each names a parameter of the method. An input is written at
+    every step until its object is freed, so once one is missing it never comes back."""
+    params = {p["name"] for p in doc["problem"]["params"]}
+    gone = set()
+    for i, step in enumerate(doc["steps"]):
+        inputs = step.get("inputs", {})
+        for name in inputs:
+            if name not in params:
+                raise CheckError(f'$.steps[{i}].inputs: "{name}" is not a parameter of {doc["problem"]["method"]}')
+            if name in gone:
+                raise CheckError(f'$.steps[{i}].inputs: "{name}" comes back after an earlier step left it out')
+        if i > 0:
+            gone |= set(doc["steps"][i - 1].get("inputs", {})) - set(inputs)
+
+
+def check_error(doc):
+    if "error" not in doc:
+        raise CheckError('"error" is absent, expected the error the code stopped with')
+    if "result" in doc:
+        raise CheckError('"result" is present, expected none: the code stopped with an error')
+
+
 def check_void(doc):
     returns = doc["problem"].get("returns", {}).get("type")
     if returns != "void":
@@ -587,7 +614,7 @@ def like_difference(doc, other):
         return (p["method"], [(q["name"], q["type"]) for q in p["params"]], p.get("returns", {}).get("type"))
     if problem(doc) != problem(other):
         return f"the problems differ: {problem(doc)} and {problem(other)}"
-    for key in ("result", "truncated", "truncated_by"):
+    for key in ("result", "truncated", "truncated_by", "error"):
         if (key in doc) != (key in other):
             return f'"{key}" is in one trace and not the other'
     if "result" in doc:
@@ -635,6 +662,7 @@ def check_file(path, validator, fixture, expect, like=None):
     check_indexes(doc)
     check_reads(doc)
     check_shared(doc)
+    check_inputs(doc)
 
     if fixture is not None:
         diff = first_difference(doc, fixture[1], [])
@@ -664,11 +692,14 @@ def main():
                         help="also require a ref result with a result_heap")
     parser.add_argument("--expect-void", action="store_true",
                         help="also require a void method's null result")
+    parser.add_argument("--expect-error", action="store_true",
+                        help="also require a run that stopped with an error")
     args = parser.parse_args()
     expect = [check for flag, check in ((args.expect_truncated, check_truncated),
                                         (args.expect_truncated_size, lambda doc: check_truncated(doc, "size")),
                                         (args.expect_result_heap, check_result_heap),
-                                        (args.expect_void, check_void)) if flag]
+                                        (args.expect_void, check_void),
+                                        (args.expect_error, check_error)) if flag]
 
     try:
         with open(SCHEMA_PATH, encoding="utf-8") as f:

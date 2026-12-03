@@ -86,6 +86,7 @@ int main() {
 
   // head = [4, 8, 15, 16, 23]
   ListNode *head = new ListNode(4, new ListNode(8, new ListNode(15, new ListNode(16, new ListNode(23)))));
+  trace::inputs(trace::var("head", head));  // the argument as main holds it (trace-format.md, Inputs)
   ListNode *answer = Solution().reverseList(head);
 
   trace::write_result(answer);

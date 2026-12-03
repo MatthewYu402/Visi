@@ -10,6 +10,8 @@ interface Props {
   language: string;
   /** 1-based line about to execute, or null when there is no trace. */
   line: number | null;
+  /** The line is the one the code stopped with an error on (the last step of such a trace): drawn in the danger colour. */
+  failed?: boolean;
   onChange: (source: string) => void;
   /** Cmd/Ctrl + Enter inside the editor runs the code, as it does anywhere on the page. */
   onRun: () => void;
@@ -18,7 +20,7 @@ interface Props {
 }
 
 /** Monaco with the current step's line highlighted (background + gutter marker) and kept in view. */
-export function CodePanel({ source, language, line, onChange, onRun, theme }: Props) {
+export function CodePanel({ source, language, line, failed = false, onChange, onRun, theme }: Props) {
   const editorRef = useRef<monacoNs.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof monacoNs | null>(null);
   const decorations = useRef<monacoNs.editor.IEditorDecorationsCollection | null>(null);
@@ -41,9 +43,9 @@ export function CodePanel({ source, language, line, onChange, onRun, theme }: Pr
         range: new m.Range(line, 1, line, 1),
         options: {
           isWholeLine: true,
-          className: "trace-line",
-          linesDecorationsClassName: "trace-line-gutter",
-          overviewRuler: { color: cssVarHex("--accent"), position: m.editor.OverviewRulerLane.Full },
+          className: failed ? "trace-line trace-line-error" : "trace-line",
+          linesDecorationsClassName: failed ? "trace-line-gutter trace-line-gutter-error" : "trace-line-gutter",
+          overviewRuler: { color: cssVarHex(failed ? "--danger" : "--accent"), position: m.editor.OverviewRulerLane.Full },
         },
       },
     ]);
@@ -70,7 +72,7 @@ export function CodePanel({ source, language, line, onChange, onRun, theme }: Pr
 
   // Re-apply on every step, after the source changes (a language switch replaces the model's
   // text), and after a theme change, which changes the overview ruler's colour.
-  useEffect(highlight, [line, source, theme]);
+  useEffect(highlight, [line, failed, source, theme]);
 
   return (
     <div className="code-panel">

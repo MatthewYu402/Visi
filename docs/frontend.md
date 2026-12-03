@@ -1,5 +1,5 @@
 # Frontend
-> **Status:** Beta (Visi 1.0.0-beta.1). Reads trace format v0.15 and v0.14.
+> **Status:** Beta (Visi 1.0.0-beta.1). Reads trace format v0.16, v0.15, and v0.14.
 > **Related:** [`trace-format.md`](trace-format.md) (the contract every renderer reads), [`schema/trace.schema.json`](../schema/trace.schema.json), [`backend.md`](backend.md) (the API the inputs call), [`frontend/CLAUDE.md`](../frontend/CLAUDE.md) (commands and rules for the code)
 
 The frontend replays a trace. It highlights the line about to run, draws each data structure from the current snapshot, and animates what changed since the step before. It knows nothing about the language that produced the trace.
@@ -112,13 +112,13 @@ The only module that knows which language is selected is `App.tsx`, and it uses 
 The page has no trace until the code runs: a run's trace goes through `checkTrace` in `api/client.ts`. The tests import `fixtures/*.trace.json` with Vite's `?raw` suffix, so they arrive as text and go through the same `JSON.parse` call in the loader. Nothing is copied into `frontend/`; `vite.config.ts` adds the repository root to `server.fs.allow`. `JSON.parse` rejects the bare tokens `NaN` and `Infinity` on its own.
 
 #### Version check
-The loader accepts `"0.15"` and `"0.14"` and rejects everything else with an error shown in the visual panel:
+The loader accepts `"0.16"`, `"0.15"`, and `"0.14"` and rejects everything else with an error shown in the visual panel:
 
 ```
-Unsupported trace version "0.2". This frontend reads versions 0.15 and 0.14 only.
+Unsupported trace version "0.2". This frontend reads versions 0.16, 0.15, and 0.14 only.
 ```
 
-Spec [§9](trace-format.md#9-versioning): while the major version is 0, any minor bump may break, so there is no "compatible range". A `0.1` trace would be misread, because its `list` means today's `array`, and a `0.3` trace may carry `"truncated": false`, which v0.4 forbids. A `0.4` trace would in fact draw correctly, but accepting only versions checked against this frontend keeps the rule simple while the major version is 0. v0.14 is kept because v0.15 only added the size budget and `truncated_by`: a v0.14 trace draws the same, and a truncated one stopped at the step limit, its only limit.
+Spec [§9](trace-format.md#9-versioning): while the major version is 0, any minor bump may break, so there is no "compatible range". A `0.1` trace would be misread, because its `list` means today's `array`, and a `0.3` trace may carry `"truncated": false`, which v0.4 forbids. A `0.4` trace would in fact draw correctly, but accepting only versions checked against this frontend keeps the rule simple while the major version is 0. v0.15 and v0.14 are kept because v0.16 only added the optional `inputs` and `error`, and v0.15 the size budget and `truncated_by`: an older trace draws the same, and a truncated v0.14 one stopped at the step limit, its only limit.
 
 #### How the run ended
 `result` and `truncated` are optional ([trace-format.md §3, Unfinished runs](trace-format.md#unfinished-runs)), so the loader requires neither. `runEnd(trace)` in `trace/types.ts` reads them once, and `truncatedBy(trace)` says which limit stopped a truncated run:
@@ -306,7 +306,7 @@ Each component present at the step is one card (`LinkedCard`). Its title is the 
 |---|---|
 | List node | A textbook node: a value cell, then a narrow `next` cell with a dot. Its `next` arrow leaves the dot |
 | Tree or graph node | A circle with its `val` (or the first scalar field) inside. Values past 3 characters are drawn smaller, past 6 cut with `…` (the full value on hover) |
-| List edge | To a node further right in the row: a straight arrow from the dot. Back to a node on the left (a list being reversed): down out of the dot, under the row, and up into that node |
+| List edge | To the next node to the right in the row: a straight arrow from the dot. Further right, past other nodes (Reorder List's `1 → 4`): down out of the dot, deeper under the row, and up into that node, so it never runs through the nodes between. Back to a node on the left (a list being reversed): down out of the dot, under the row, and up into that node |
 | `next = null` | A dashed `null` box to the right of the node; to the left (reached under the row) for a leading node when the layout keeps room there; else a short stub with `null` under the node |
 | Tree edge | Rim to rim, with a small arrowhead at the child |
 | Graph edge | A link only one node lists is an arrow. A link both nodes list (each in the other's `neighbors`) is one plain line with no arrowheads |
@@ -314,7 +314,8 @@ Each component present at the step is one card (`LinkedCard`). Its title is the 
 | Depth guides | A tree has a dotted line through each level's centres, across the card, with the depth (0, 1, 2, …) at its right end |
 | Pointer tag | Each `ref` local of the running frame is a tag above its node, keyed by name so it glides when the pointer moves. A list stacks a node's tags upwards. A tree puts them side by side, shifted away from the edge coming in (to the left over a left child, to the right over a right child). A graph puts them above a node with nothing linked from above, below a node with nothing linked from below, and otherwise above, shifted away from its upper links |
 | Null pointers | A pointer local that is `null` is a tag with an arrow to a dashed `null` chip under the first structure (or in a card of its own when the heap is empty), only for names that point at a node at some step |
-| Result | On the last step, the returned node and everything it reaches are drawn in `--done`, their links too, and the returned node gets a `result` tag |
+| Input | The caller's hold on the method's node argument (a step's `inputs`, v0.16) is a quiet dashed tag, `head (input)`, only on a node no local points at: Reorder List's node 1 once `head` has moved on. It never makes a node current or names the card |
+| Result | On the last step, the returned node and everything it reaches are drawn in `--done`, their links too, and the returned node gets a `result` tag. A `void` method that returned has no returned node: its input's nodes are drawn as the result instead, with no `result` tag |
 
 Which nodes are highlighted comes from the pointers alone (`focusOf`):
 
@@ -457,12 +458,14 @@ The player holds `{ index, cameFrom, playing }`. All transitions are a pure redu
 > **Key insight 2: the player only moves an index.** It never computes state. Drawing step N reads `steps[N]`, and the diff reads `steps[N-1]` and `steps[N]`, nothing earlier. There is no replay path to get wrong.
 
 ## 9. State panel
-- **Header:** `Step N of M`, counted from 1 like the playback bar, with a thin progress bar, plus a `truncated` badge when the trace sets `"truncated": true`, whose tooltip names the limit.
+- **Header:** `Step N of M`, counted from 1 like the playback bar, with a thin progress bar, plus a `truncated` badge when the trace sets `"truncated": true`, whose tooltip names the limit, or an `error` badge in `--danger` when the trace has `error` (v0.16).
+- **The error:** on the last step of a trace with `error`, the step of the line that failed, a box under the running line shows the error's type (monospace, `--danger-fg`) and message as the trace writes them. The code panel draws that line in `--danger` instead of the accent, and the canvas's line strip says `Line 5 stopped with IndexError`.
 - **The running line:** a muted `Line i` pill, the statement on that line as written (trimmed, cut with `…` when long), an arrow, and a chip for what the line produced. The statement comes from the code the run was made from, kept with the run's result, so editing the code afterwards does not put other text beside the trace's line numbers.
 - **Chips** come from the top frame's `outcomes` (trace format v0.8, spec §6) in order, except reads, which are drawn on the canvas ([Reads](#reads)): a condition is a green `true` or a muted red `false` (the condition's code on hover); a store is `name = value`. In a return step the chip is purple: `returns [0, 1]`, or just `returns` for a function that returns nothing (every return step of it has `return_value: null`, `voidFunctions`). A line with nothing recorded shows the pill and the statement only, so traces from adapters that do not record outcomes yet still read well.
 - **Locals:** `Locals in twoSum`, then a full-width rounded table: Name, Kind, Value. The kind of a bare number is `int` when it is an integer and `float` otherwise; strings, booleans, and `null` show `string`, `bool`, and `null`. A `ref` shows its node's value (`→ 7`), with the id on hover, so the table never shows heap ids.
 - **Rows** use the diff colours: an added local has a green bar and tint, a changed one amber. A local that went out of scope is shown faded with its last value and `out of scope` beside it, for one step.
-- **Returns and result:** what a return step returns is only the purple chip on the running line; the table lists locals, and a return value is not one. On the last step, `result` is a purple row under the locals; a void method shows `returned, no value`; a run that did not finish says why, muted (never as a wrong answer).
+- **Inputs:** under "Inputs, as the caller holds them", each of the step's `inputs` (v0.16) whose node the bottom call's parameter no longer points at, and on the last step of a void method every input, since it is the answer. A list input shows its values along `next` (`1 → 4 → 2 → 3`).
+- **Returns and result:** what a return step returns is only the purple chip on the running line; the table lists locals, and a return value is not one. On the last step, `result` is a purple row under the locals; a void method shows `returned, no value`; a run that did not finish says why, muted (never as a wrong answer): stopped at a limit, or stopped with an error.
 - **Output:** when the program printed something (`cout`, and `cerr`: the API returns both as `output`), a tab bar replaces the `Locals in …` title: `Locals in twoSum` | `Output`. Output shows everything the program printed during the whole run, in a monospace box with "Everything the program printed, for the whole run." over it: the API returns the output of the run, not of each step, so it does not change with the step. A run that printed nothing has no tabs. The tab picked stays across runs; a run with no output shows the locals.
 - **While a run is going:** "Waiting for the trace" in place of "No trace yet".
 - The state panel lists no calls: the canvas draws them ([Section 6.6](#66-calls)).

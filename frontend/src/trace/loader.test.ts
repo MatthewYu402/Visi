@@ -6,16 +6,16 @@ import { problemTitle, returnsVoid, runEnd, truncatedBy } from "./types";
 const withVersion = (version: string) => JSON.stringify({ ...JSON.parse(twoSum), version });
 
 describe("loadTrace", () => {
-  it("accepts version 0.14 (the Two Sum fixture)", () => {
+  it("accepts version 0.16 (the Two Sum fixture)", () => {
     const r = loadTrace(twoSum);
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.trace.steps).toHaveLength(12);
   });
 
-  it.each(["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11", "0.12", "0.13", "0.16", "1.0", "1.7"])("rejects version %s with an error", (v) => {
+  it.each(["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11", "0.12", "0.13", "0.17", "1.0", "1.7"])("rejects version %s with an error", (v) => {
     const r = loadTrace(withVersion(v));
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toBe(`Unsupported trace version "${v}". This frontend reads versions 0.15 and 0.14 only.`);
+    if (!r.ok) expect(r.error).toBe(`Unsupported trace version "${v}". This frontend reads versions 0.16, 0.15, and 0.14 only.`);
   });
 
   it("accepts a trace with no result: the run did not finish", () => {
@@ -94,6 +94,7 @@ describe("runEnd", () => {
   });
   it("result absent, truncated absent: the run ended early (missing truncated means false)", () => {
     expect(runEnd(without("result", "truncated"))).toBe("stopped");
+    expect(runEnd({ ...without("result", "truncated"), error: { type: "IndexError", message: "list index out of range" } })).toBe("error");
   });
   it("result present and truncated: the method still returned", () => {
     expect(runEnd({ ...base, truncated: true })).toBe("returned");

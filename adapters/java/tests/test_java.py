@@ -94,12 +94,13 @@ class Steps(unittest.TestCase):
 
     def test_deep_recursion_is_explained(self):
         # Recursion in a class the rewriter does not trace takes no steps, so the stack runs out first.
+        # The steps before it are kept, with the error (trace-format.md, Errors).
         source = solution("        return Helper.down(n);") + "class Helper {\n    static int down(int x) { return down(x + 1) + 1; }\n}\n"
-        with self.assertRaises(PipelineError) as caught:
-            trace(source)
-        self.assertEqual(caught.exception.exit_code, EXIT_RUN)
-        self.assertIn("StackOverflowError", str(caught.exception))
-        self.assertIn("too deep for recursion", str(caught.exception))
+        t = trace(source)
+        self.assertEqual(t["error"]["type"], "java.lang.StackOverflowError")
+        self.assertIn("too deep for recursion", t["error"]["message"])
+        self.assertNotIn("result", t)
+        self.assertEqual(top(t, -1)["line"], 3)
 
     def test_recursion_that_never_ends_stops_at_the_size_budget(self):
         # Every step holds every call in progress, so the steps reach the size budget a few hundred calls deep.
@@ -116,14 +117,23 @@ class Steps(unittest.TestCase):
         self.assertEqual((t.get("truncated"), t.get("truncated_by")), (True, "size"))
         self.assertGreater(len(t["steps"]), 100)
 
-    def test_an_exception_shows_the_users_frames(self):
-        with self.assertRaises(PipelineError) as caught:
-            trace(solution('        System.out.println("before");\n        int[] a = new int[2];\n        return a[n];'))
-        message = str(caught.exception)
-        self.assertIn("ArrayIndexOutOfBoundsException", message)
-        self.assertIn("Solution.java:5", message)
-        self.assertIn("before", message)
-        self.assertNotIn("lvtrace", message)
+    def test_an_exception_keeps_the_trace_and_shows_the_users_frames(self):
+        ran = run(solution('        System.out.println("before");\n        int[] a = new int[2];\n        return a[n];'), "n = 3", language="java")
+        t = ran.trace
+        self.assertEqual(t["error"], {"type": "java.lang.ArrayIndexOutOfBoundsException", "message": "Index 3 out of bounds for length 2"})
+        self.assertNotIn("result", t)
+        self.assertEqual(top(t, -1)["line"], 5)  # the failing line is the last step's
+        self.assertIn("Solution.java:5", ran.output)
+        self.assertIn("before", ran.output)
+        self.assertNotIn("lvtrace", ran.output)
+
+    def test_a_node_argument_is_an_input_at_every_step(self):
+        source = ("class Solution {\n    public void f(ListNode head) {\n        ListNode first = head;\n"
+                  "        head = head.next;\n        first.next = null;\n    }\n}\n")
+        t = trace(source, "head = [1,2]")
+        self.assertTrue(all(s["inputs"] == {"head": {"kind": "ref", "id": "n1"}} for s in t["steps"]))
+        self.assertIn("n1", t["steps"][-1]["heap"])  # the caller still holds it after head moved on
+        self.assertEqual(t["steps"][-1]["frames"][-1]["locals"]["head"], {"kind": "ref", "id": "n2"})
 
     def test_a_compile_error_names_the_line(self):
         with self.assertRaises(PipelineError) as caught:

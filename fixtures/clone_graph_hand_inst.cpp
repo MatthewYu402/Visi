@@ -153,6 +153,7 @@ int main() {
   n3->neighbors = {n2, n4};
   n4->neighbors = {n1, n3};
 
+  trace::inputs(trace::var("node", n1));  // the argument as main holds it (trace-format.md, Inputs)
   Node *answer = Solution().cloneGraph(n1);
 
   trace::write_result(answer);

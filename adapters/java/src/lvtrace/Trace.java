@@ -27,7 +27,7 @@ import java.util.Set;
  * exception the user's code could catch.
  */
 public final class Trace {
-  static final String VERSION = "0.15";
+  static final String VERSION = "0.16";
   static final int MAX_STEPS = 2000;
   /** The size budget: characters of the steps' JSON text (trace-format.md, Limits). */
   static final long MAX_SIZE = 10L * 1024 * 1024;
@@ -41,6 +41,8 @@ public final class Trace {
 
   private static String problem = "{}";
   private static Object solution;
+  /** The method's object arguments as LvMain holds them: name, value, name, value (trace-format.md, Inputs). */
+  private static Object[] inputs = new Object[0];
   private static final List<Frame> stack = new ArrayList<>();
   private static final List<Step> steps = new ArrayList<>();
   private static final Map<String, Map<String, List<String>>> indexes = new LinkedHashMap<>();
@@ -68,6 +70,11 @@ public final class Trace {
     solution = theSolution;
   }
 
+  /** The arguments that hold an object, as the caller holds them: "head", head, ... Written at every step. */
+  public static void inputs(Object... namesAndValues) {
+    inputs = namesAndValues;
+  }
+
   static Class<?> solutionClass() {
     return solution == null ? null : solution.getClass();
   }
@@ -84,10 +91,21 @@ public final class Trace {
     finish(null);
   }
 
-  /** The user's code threw: what it threw, with the user's frames only, then exit 1. */
+  /**
+   * The user's code threw: the trace so far with its error (trace-format.md, Errors), then what it
+   * threw, with the user's frames only, and exit 1.
+   */
   public static void failed(Throwable t) {
     PrintStream err = System.err;
     System.out.flush();
+    if (!(t instanceof TraceError) && !steps.isEmpty()) {
+      try {
+        String message = t instanceof StackOverflowError ? RECURSION_HINT : (t.getMessage() == null ? "" : t.getMessage());
+        writeError(t.getClass().getName(), message);
+      } catch (Throwable e) {
+        // no room left to write it (a stack overflow, or out of memory): the run ends without a trace
+      }
+    }
     if (t instanceof StackOverflowError) {
       err.println("java.lang.StackOverflowError");
       err.println(RECURSION_HINT);
@@ -210,6 +228,7 @@ public final class Trace {
     if (isReturn) roots.add(new Object[] {value, null});
     List<Object[]> members = members();
     for (Object[] m : members) roots.add(new Object[] {m[1], memberHints.get((String) m[0])});
+    for (int i = 0; i + 1 < inputs.length; i += 2) if (inputs[i + 1] != null) roots.add(new Object[] {inputs[i + 1], null});
     snap.count(roots);
 
     for (Frame f : stack) {
@@ -252,6 +271,16 @@ public final class Trace {
       }
       if (out.length() > 1) step.members = out.append('}').toString();
     }
+    // The inputs, after every frame and the members, so no frame's ids change.
+    StringBuilder in = new StringBuilder("{");
+    for (int i = 0; i + 1 < inputs.length; i += 2) {
+      if (inputs[i + 1] == null) continue;
+      Object written = snap.value(inputs[i + 1], null, true);
+      if (written == Snapshot.OMIT || !((String) written).startsWith("{\"kind\": \"ref\"")) continue;
+      if (in.length() > 1) in.append(", ");
+      in.append(Json.string((String) inputs[i])).append(": ").append(written);
+    }
+    if (in.length() > 1) step.inputs = in.append('}').toString();
     // The size budget: a step that would take the steps past it is not recorded. The previous
     // step is measured again first, since outcomes were added to it after it was taken.
     if (!steps.isEmpty()) {
@@ -469,6 +498,13 @@ public final class Trace {
 
   // ------------------------------------------------------------------ the document
 
+  private static String error;  // the "error" object's JSON, once the user's code threw
+
+  private static void writeError(String type, String message) {
+    error = "{\"type\": " + Json.string(type) + ", \"message\": " + Json.string(message) + "}";
+    write(null, false, null);
+  }
+
   /** truncatedBy: null, or the limit that stopped recording ("steps" or "size"). */
   private static void write(String truncatedBy, boolean returned, Object result) {
     StringBuilder out = new StringBuilder(1 << 16);
@@ -515,6 +551,7 @@ public final class Trace {
       }
     }
     if (truncatedBy != null) out.append(", \"truncated\": true, \"truncated_by\": ").append(Json.string(truncatedBy));
+    if (error != null) out.append(", \"error\": ").append(error);
     out.append('}');
     String path = System.getenv().getOrDefault("TRACE_OUT", "trace.json");
     try {

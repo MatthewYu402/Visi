@@ -3,7 +3,7 @@ import { voidFunctions } from "../trace/calls";
 import type { StepDiff } from "../trace/diff";
 import { formatValue, fullValue, kindOf } from "../trace/format";
 import { nodeLabel } from "../trace/heap";
-import { isReturning, returnsVoid, runEnd, topFrame, truncatedBy, type ObjectValue, type Outcome, type Step, type Trace, type Value } from "../trace/types";
+import { isErrorStep, isReturning, returnsVoid, runEnd, topFrame, truncatedBy, type ObjectValue, type Outcome, type Step, type Trace, type Value } from "../trace/types";
 
 interface Props {
   trace: Trace | null;
@@ -32,6 +32,11 @@ type Tab = "locals" | "output";
  * A missing result means the method never returned. It is never shown as a wrong answer: the
  * visualizer has no expected answer to compare against. The call stack is not listed here: the
  * canvas draws the calls.
+ *
+ * A run that stopped with an error (v0.16) has an "error" badge on every step, and on its last
+ * step, the line that failed, the error as the language wrote it. The method's inputs, as the
+ * caller holds them, are listed when the method has moved its parameter off them, and on the
+ * last step of a void method, whose answer they are.
  */
 export function StatePanel({ trace, step, index, diff, source, output, running = false }: Props) {
   const lines = useMemo(() => source?.split("\n") ?? [], [source]);
@@ -55,7 +60,13 @@ export function StatePanel({ trace, step, index, diff, source, output, running =
   const last = count - 1;
   const end = runEnd(trace);
   const limit = truncatedBy(trace);
+  const failed = isErrorStep(trace, index) ? trace.error : undefined;
   const top = topFrame(step);
+  const bottom = step.frames[0];
+  const voidAnswer = index === last && end === "returned" && returnsVoid(trace.problem);
+  const inputs = Object.entries(step.inputs ?? {}).filter(
+    ([n, v]) => voidAnswer || bottom.locals[n] === undefined || JSON.stringify(bottom.locals[n]) !== JSON.stringify(v),
+  );
   const name = nodeName(step.heap);
   const removed = Object.entries(diff?.locals ?? {}).filter(([, d]) => d.status === "removed");
   const statement = (lines[top.line - 1] ?? "").trim();
@@ -74,6 +85,11 @@ export function StatePanel({ trace, step, index, diff, source, output, running =
           {limit !== null && (
             <span className="badge badge-attention" title={LIMIT_TITLE[limit]}>
               truncated
+            </span>
+          )}
+          {end === "error" && trace.error && (
+            <span className="badge badge-danger" title={`The code stopped with an error on the last step's line: ${trace.error.type}`}>
+              error
             </span>
           )}
         </div>
@@ -98,6 +114,12 @@ export function StatePanel({ trace, step, index, diff, source, output, running =
             </>
           )}
         </div>
+        {failed && (
+          <p className="state-error" role="status">
+            <span className="state-error-type">{failed.type}</span>
+            {failed.message && <span className="state-error-message">{failed.message}</span>}
+          </p>
+        )}
       </header>
 
       <section className="state-locals" aria-label={tab === "output" ? "Output" : "Locals"}>
@@ -147,9 +169,19 @@ export function StatePanel({ trace, step, index, diff, source, output, running =
                 {Object.entries(step.members ?? {}).map(([n, v]) => (
                   <Row key={`member-${n}`} name={n} value={v} cls={rowClass(diff?.members[n]?.status)} node={name} note={n in top.locals ? "hidden by a local" : undefined} />
                 ))}
+                {inputs.length > 0 && (
+                  <tr className="state-section">
+                    <th colSpan={3} scope="rowgroup" title="The arguments the method was called with, as the code that called it still holds them">
+                      Inputs, as the caller holds them
+                    </th>
+                  </tr>
+                )}
+                {inputs.map(([n, v]) => (
+                  <Row key={`input-${n}`} name={n} value={v} cls="" node={name} text={chainText(v.id, step.heap)} />
+                ))}
                 {index === last &&
                   (end !== "returned" ? (
-                    <NoResultRow why={limit ?? "stopped"} />
+                    <NoResultRow why={limit ?? (end === "error" ? "error" : "stopped")} />
                   ) : returnsVoid(trace.problem) ? (
                     <VoidResultRow />
                   ) : (
@@ -204,7 +236,7 @@ const LIMIT_TITLE = {
 } as const;
 
 /** Why the method has no result: "size" and "steps" are the two ways a truncated run ends. */
-const NO_RESULT: Record<"steps" | "size" | "stopped", { text: string; why: string }> = {
+const NO_RESULT: Record<"steps" | "size" | "error" | "stopped", { text: string; why: string }> = {
   steps: {
     text: "did not return: stopped at the step limit",
     why: "Recording stopped at the step limit before the method returned, often because of an infinite loop. This is not a wrong answer.",
@@ -214,6 +246,10 @@ const NO_RESULT: Record<"steps" | "size" | "stopped", { text: string; why: strin
     why:
       "Recording stopped once the trace reached its size limit, before the method returned. Every step holds every value and every call in progress, " +
       "so a large input, or recursion hundreds of calls deep, fills it in a few hundred steps. Try a smaller input to see the whole run. This is not a wrong answer.",
+  },
+  error: {
+    text: "did not return: stopped with an error",
+    why: "The code stopped with an error on this step's line, before the method returned. The steps before it are kept, so you can see how it got there.",
   },
   stopped: {
     text: "did not return: the run ended early",
@@ -247,8 +283,27 @@ function VoidResultRow() {
   );
 }
 
-function Row({ name, value, cls, node, note }: { name: string; value: Value; cls: string; node: (id: string) => string | undefined; note?: string }) {
-  const text = formatValue(value, node);
+/**
+ * A list's values from a node, "1 → 4 → 2 → 3", following `next` (the field that makes a list,
+ * trace/heap.ts), or undefined when the node has no `next` field. A cycle ends in "…".
+ */
+export function chainText(id: string, heap: Record<string, ObjectValue>, max = 12): string | undefined {
+  const first = heap[id];
+  if (!first || !("next" in first.fields)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let at: string | null = id;
+  while (at !== null && heap[at] && !seen.has(at) && out.length < max) {
+    seen.add(at);
+    out.push(nodeLabel(heap[at]));
+    const next: Value = heap[at].fields.next;
+    at = typeof next === "object" && next !== null && next.kind === "ref" ? next.id : null;
+  }
+  return out.join(" → ") + (at !== null ? " → …" : "");
+}
+
+function Row({ name, value, cls, node, note, text: shown }: { name: string; value: Value; cls: string; node: (id: string) => string | undefined; note?: string; text?: string }) {
+  const text = shown ?? formatValue(value, node);
   return (
     <tr className={cls || undefined}>
       <td className="state-name">{name}</td>

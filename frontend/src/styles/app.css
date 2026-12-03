@@ -890,6 +890,15 @@ kbd {
   border-radius: 0 3px 3px 0;
 }
 
+/* The line the code stopped with an error on (the last step of such a trace). */
+.trace-line.trace-line-error {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+.trace-line-gutter.trace-line-gutter-error {
+  background: var(--danger);
+}
+
 /* ---- Canvas (components/VisualPanel.tsx) ---- */
 
 .canvas-filled {
@@ -919,6 +928,15 @@ kbd {
   height: 30px;
   border-radius: 0 3px 3px 0;
   background: var(--accent);
+}
+
+.line-strip-error {
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.line-strip-error .line-strip-bar {
+  background: var(--danger);
 }
 
 .line-strip-number {
@@ -1815,6 +1833,36 @@ kbd {
 
 .badge-attention {
   color: var(--attention);
+}
+
+.badge-danger {
+  color: var(--danger-fg);
+}
+
+/* The error the code stopped with, under the running line on the step that failed. */
+.state-error {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.state-error-type {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--danger-fg);
+}
+
+.state-error-message {
+  color: var(--fg-soft);
 }
 
 /* The running line: "Line i", the statement, an arrow, and what it produced. */
@@ -2744,6 +2792,18 @@ tr.diff-removed td {
 
 .heap .is-result .tag-text {
   fill: var(--done-fg);
+}
+
+/* The caller's hold on an input ("head (input)"): quieter than a local's tag. */
+.heap .is-input .tag-box {
+  fill: var(--bg-raised);
+  stroke: var(--border-strong);
+  stroke-dasharray: 3 2;
+}
+
+.heap .is-input .tag-text {
+  fill: var(--fg-muted);
+  font-weight: 500;
 }
 
 .null-pointers {

@@ -90,7 +90,12 @@ export interface Pointer {
   running: boolean;
   /** The function whose local it is. */
   fn: string;
+  /** The caller's hold on an input (v0.16): drawn as a tag, never the focus or the card's name. */
+  input?: boolean;
 }
+
+/** Ends an input's tag ("head (input)"), so it reads apart from a local of the same name. */
+export const INPUT_SUFFIX = " (input)";
 
 /**
  * The ref locals of every frame, running frame first. A caller's pointers show the
@@ -110,7 +115,18 @@ export function pointersOf(step: Step, pointerNames: ReadonlySet<string> = new S
   });
   // A member pointer (the Solution's `head`) is seen by every call, so it is drawn like the running call's.
   for (const [name, v] of Object.entries(step.members ?? {})) if (isRef(v)) out.push({ name, id: v.id, running: true, fn: "" });
+  // The caller's hold on an input (spec §6, Inputs), only where no call holds that node itself:
+  // Reorder List moves `head` on, but node 1 is still the start of the caller's list.
+  const held = new Set(out.map((p) => p.id));
+  for (const [name, v] of Object.entries(step.inputs ?? {}))
+    if (isRef(v) && !held.has(v.id)) out.push({ name: name + INPUT_SUFFIX, id: v.id, running: true, fn: "", input: true });
   return out;
+}
+
+/** The node the first input points at, if any: a void method's answer (spec §3, The return value). */
+export function inputId(step: Step): string | null {
+  for (const v of Object.values(step.inputs ?? {})) if (isRef(v)) return v.id;
+  return null;
 }
 
 /** Every local name that holds a ref in some frame of some step: the trace's pointer variables. */

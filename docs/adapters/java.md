@@ -1,6 +1,6 @@
 # Java Adapter
 
-> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.15.
+> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.16.
 > **Related:** [`trace-format.md`](../trace-format.md) (the contract), [`native-tracing.md`](../native-tracing.md) §4 (source instrumentation), [`cpp.md`](cpp.md) (the C++ adapter, whose rules this one follows), [`python.md`](python.md), [`adapters/java/`](../../adapters/java/) (the runtime and the rewriter), [`driver/java/`](../../driver/java/) (the driver), [`sandboxing.md`](../sandboxing.md) (where it runs)
 
 This document describes how the Java adapter turns a running `Solution` into a trace: how the source is rewritten, what the runtime records, how Java values become the trace's kinds, and what the driver gives the program. Everything here is implemented, except what §9 lists as a limitation.
@@ -102,7 +102,7 @@ public int[] twoSum(int[] nums, int target) {lvtrace.Frame __f = lvtrace.Trace.e
 
 - **Signature.** Read from the text with comments and literals blanked (`driver/cpp/source.py`, which reads Java's the same way). A method is public when it says `public` or says nothing; `private` and `protected` helpers stay out of the form. Types become neutral names (`types.py`): `int[]` is `array<int>`, `List<List<Integer>>` is `array<array<int>>`, `char` is `char`, `String` is `string`, `LinkedList<T>` is `list<T>`, `Deque<T>` is `deque<T>`.
 - **Node classes.** `ListNode` and `TreeNode` are supplied in `Nodes.java`, as the LeetCode format defines them. Any other class comes from the comment (`/* class Node { public int val; public List<Node> neighbors; ... } */`, with or without `*` margins), its fields read from its field declarations, and is compiled as written into `Nodes.java`. A class the user wrote out is used as it is.
-- **`LvMain.java`.** The arguments are built as Java literals, as the C++ driver writes them into `main`: `new int[]{5, 1, 8, 3}`, `new ArrayList<List<Integer>>(Arrays.asList(...))`, `'a'`, `5L`, and node objects linked by statements. javac allows 64 KB of bytecode per method, so an array of more than 500 values is written as its example text and read by `lvtrace.Args` instead. `LvMain` calls the method, then `Trace.finish(answer)`; when the user's code throws, `Trace.failed(t)`.
+- **`LvMain.java`.** The arguments are built as Java literals, as the C++ driver writes them into `main`: `new int[]{5, 1, 8, 3}`, `new ArrayList<List<Integer>>(Arrays.asList(...))`, `'a'`, `5L`, and node objects linked by statements. javac allows 64 KB of bytecode per method, so an array of more than 500 values is written as its example text and read by `lvtrace.Args` instead. `LvMain` passes the node arguments to `Trace.inputs("head", head)` (spec v0.16: written at every step after the members, so a node the method moved off stays in the heap), calls the method, then `Trace.finish(answer)`; when the user's code throws, `Trace.failed(t)`, which writes the steps so far with `error` (the exception's class name and its message; for a stack overflow, the note on recursion) before it prints the exception.
 - **`problem.json`.** The problem object, which the runtime copies into the trace as written.
 
 The user's file is compiled as `Solution.java`. Java Solutions in the LeetCode format assume `java.util` and friends are imported, so `Build` puts `import java.util.*; import java.util.function.*; import java.util.stream.*; import java.math.*;` in front of the user's first line, on the same line.
@@ -119,7 +119,7 @@ java -cp WORK/classes:RUNTIME LvMain       TRACE_OUT names the trace file
 | Build 10 | The user's code does not compile | `rewriter`: javac's messages, naming the user's file and line |
 | Build 20 | The rewritten or generated code does not compile | `compile`: a bug in the rewriter or the driver |
 | Program 0 | The trace was written (finished, or truncated at the cap) | The trace, validated |
-| Program 1 | The user's code threw: the exception and the user's own frames (`at Solution.f(Solution.java:5)`) on stderr | `run`: "The code stopped with an error before it returned" |
+| Program 1 | The user's code threw: the exception and the user's own frames (`at Solution.f(Solution.java:5)`) on stderr, and, after the first step, the trace so far with `error` | The trace, validated, with the exception as the program's output; with no trace, `run`: "The code stopped with an error before it returned" |
 | Program 3 | A bug in the tracer | `adapter` |
 
 - **JDK 21.** The image is Eclipse Temurin 21. Each JVM runs with `-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:-UsePerfData -XX:MaxRAMPercentage=50`: one GC thread and the quick compiler only, so it starts fast and stays well under the sandbox's process limit (each JVM thread counts), and no performance file is written to `/tmp`. A run takes about 2 s under Docker, most of it the two JVM starts.

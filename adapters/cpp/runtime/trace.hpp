@@ -57,6 +57,13 @@
 #include <cstdio>
 #include <cstdlib>
 
+// Errors: the exception's type name, and the signal handlers (trace-format.md, Errors)
+#include <csignal>
+#include <cxxabi.h>
+#include <exception>
+#include <typeinfo>
+#include <unistd.h>
+
 namespace trace {
 
   // ======================================================================
@@ -77,7 +84,7 @@ namespace trace {
 
   // Version and Language
   inline constexpr const char* LANGUAGE {"cpp"} ;
-  inline constexpr const char* VERSION  {"0.15"} ;
+  inline constexpr const char* VERSION  {"0.16"} ;
 
   // The largest integers a JavaScript number exactly holds: +-(2^53 - 1)
   inline constexpr i64 POS_BIG_INT = 9007199254740991;
@@ -702,6 +709,7 @@ namespace trace {
   struct StepSource {
     Json frames_open;           // the "frames" array up to the top frame's closing "}"
     Json members;               // the "members" object, or empty when there are none
+    Json inputs;                // the "inputs" object, or empty when there are none
     Heap heap;                  // its heap: an outcome's value may add objects to it
     int line = 0;               // the top frame's line
     bool returning = false;     // a return step takes no outcomes
@@ -761,12 +769,39 @@ namespace trace {
     std::function<Json(Ctx&)> members;
     const void* members_of = nullptr;
 
+    // trace-format.md, Inputs: the method's node arguments as main holds them,
+    // written after the members at every step. main's pointers never change, so
+    // the objects they point at are known when inputs() is called; a `delete` of
+    // one of them (the replaced operator delete in prelude_common.hpp calls
+    // note_delete) leaves that input out from then on. Fixed arrays, so
+    // note_delete allocates nothing.
+    std::function<Json(Ctx&)> inputs;
+    static constexpr std::size_t max_inputs = 8;
+    const void* input_target[max_inputs] = {};
+    bool input_freed[max_inputs] = {};
+    std::size_t input_count = 0;
+
+    // trace-format.md, Errors: the "error" object's text once the code stopped
+    // with an error, else empty.
+    std::string error;
+    // Above 0 while the runtime itself reads values (a step, an outcome, the
+    // result): a crash then is the tracer's, not the user's code's.
+    int reading = 0;
+
     // The call stack, bottom to top. Frame pushes and pops it (below).
     std::vector<FrameState> frames;
     std::size_t calls = 0;   // calls made so far; the next frame is "f<calls + 1>"
   };
 
   inline Tracer tracer; // inline variable: exactly one instance, even across files
+
+  // Marks the runtime as reading values for as long as it lives (Tracer::reading).
+  struct Reading {
+    Reading() { ++tracer.reading; }
+    ~Reading() { --tracer.reading; }
+    Reading(const Reading&) = delete;
+    Reading& operator=(const Reading&) = delete;
+  };
   
   // A variable's name plus a reference to its live value.
   //
@@ -906,6 +941,10 @@ namespace trace {
       full_trace += std::format(R"(, "truncated": true, "truncated_by": {})", quote(tracer.truncated_by.empty() ? "steps" : tracer.truncated_by));
     }
 
+    if (!tracer.error.empty()) {
+      full_trace += R"(, "error": )" + tracer.error;
+    }
+
     full_trace += "}";
 
     return full_trace;
@@ -938,6 +977,7 @@ namespace trace {
   // the same id it had in the steps.
   template <typename T> void write_result(const T& value) {
     Heap result_heap{};
+    Reading reading;
     Ctx ctx { .id_table = tracer.id_table, .heap = result_heap };
     const Json result = serialize(value, ctx);
     write_document(result, result_heap);
@@ -1094,9 +1134,10 @@ namespace trace {
       frames += "]";
     }
     frames += "}]";
-    if (!source.members.empty())
-      return std::format(R"({{"step": {}, "frames": {}, "members": {}, "heap": {}}})", index, frames, source.members, write_heap(source.heap));
-    return std::format(R"({{"step": {}, "frames": {}, "heap": {}}})", index, frames, write_heap(source.heap));
+    std::string text = std::format(R"({{"step": {}, "frames": {})", index, frames);
+    if (!source.members.empty()) text += R"(, "members": )" + source.members;
+    if (!source.inputs.empty()) text += R"(, "inputs": )" + source.inputs;
+    return text + R"(, "heap": )" + write_heap(source.heap) + "}";
   }
 
   // Builds one step from the whole call stack and stores it.
@@ -1111,6 +1152,7 @@ namespace trace {
   // `return_value`, when given, serializes the top frame's return value.
   inline void push_step(const std::function<Json(Ctx&)>& return_value = nullptr) {
     Heap heap{};
+    Reading reading;
     Ctx ctx { .id_table = tracer.id_table, .heap = heap };
 
     // Every frame but the top one is closed here. The top frame stays open, so
@@ -1139,7 +1181,14 @@ namespace trace {
     }
 
     FrameState& top = tracer.frames.back();
-    tracer.sources.push_back(StepSource{std::move(frames), std::move(members), std::move(heap), top.line, return_value != nullptr, {}});
+    // The inputs last, so they change no id a frame or a member gets.
+    Json inputs;
+    if (tracer.inputs) {
+      inputs = tracer.inputs(ctx);
+      if (inputs == "{}") inputs.clear();
+    }
+
+    tracer.sources.push_back(StepSource{std::move(frames), std::move(members), std::move(inputs), std::move(heap), top.line, return_value != nullptr, {}});
     Json text = render_step(tracer.steps.size());
     // The size budget: a step that would take the steps past it is not recorded.
     const std::size_t grown = tracer.steps_size + text.size() + (tracer.steps.empty() ? 0 : 2);
@@ -1180,6 +1229,141 @@ namespace trace {
     if (tracer.members_of != nullptr) return;
     tracer.members_of = self;
     tracer.members = [vars...](Ctx& ctx) { return write_locals(ctx, vars...); };
+  }
+
+  // The method's node arguments, as main holds them (trace-format.md, Inputs).
+  // The driver writes it in main, after the arguments are built and before the
+  // method is called:
+  //
+  //   ::trace::inputs(::trace::var("head", head));
+  //
+  // Each must be a pointer. One that is null, or whose object was deleted, is
+  // left out of the step.
+  inline void note_delete(const void* p) noexcept {
+    for (std::size_t i = 0; i < tracer.input_count; ++i)
+      if (tracer.input_target[i] == p) tracer.input_freed[i] = true;
+  }
+
+  namespace detail {
+    template <typename T> const void* target_of(const T& value) {
+      if constexpr (std::is_pointer_v<T>) return static_cast<const void*>(value);
+      else return nullptr;
+    }
+
+    template <typename T>
+    void write_input(std::string& out, std::size_t& index, const Value<T>& var, Ctx& ctx) {
+      const std::size_t i = index++;
+      if constexpr (std::is_pointer_v<T> && Serializable<T>) {
+        if (var.value == nullptr || (i < Tracer::max_inputs && tracer.input_freed[i])) return;
+        out += (out.size() > 1 ? ", " : "") + std::format(R"({}: {})", quote(var.name), serialize(var.value, ctx));
+      }
+    }
+  }
+
+  template <typename... Ts>
+  void inputs(const Value<Ts>&... vars) {
+    tracer.input_count = 0;
+    ((tracer.input_count < Tracer::max_inputs
+        ? void(tracer.input_target[tracer.input_count++] = detail::target_of(vars.value)) : void()), ...);
+    tracer.inputs = [vars...](Ctx& ctx) {
+      std::string out = "{";
+      std::size_t index = 0;
+      (detail::write_input(out, index, vars, ctx), ...);
+      return out + "}";
+    };
+  }
+
+  // ---- Errors (trace-format.md, Errors) ----
+  //
+  // When the user's code stops with an error after the first step, the trace so
+  // far is written with "error", and the program exits 1. An exception reaches
+  // main, which calls write_exception; a crash (a null pointer followed, an
+  // index past the end that a checked operator[] aborts on, a stack overflow)
+  // reaches the signal handlers that catch_errors installs.
+
+  // Writes the trace with this error and ends the program with status 1. Before
+  // the first step there is no trace to keep, so nothing is written.
+  [[noreturn]] inline void write_error(const char* type, const std::string& message) {
+    std::cout.flush();
+    std::cerr << type << (message.empty() ? "" : ": ") << message << "\n";
+    if (!tracer.steps.empty() && !tracer.problem.empty()) {
+      tracer.error = std::format(R"({{"type": {}, "message": {}}})", quote(type), quote(message));
+      write_file(output_path(), build_document(std::nullopt));
+    }
+    std::cerr.flush();
+    std::_Exit(1);
+  }
+
+  // An exception the code did not catch: its type as C++ names it
+  // (std::out_of_range), and its what().
+  [[noreturn]] inline void write_exception(const std::exception& error) {
+    const char* mangled = typeid(error).name();
+    int status = 0;
+    char* name = abi::__cxa_demangle(mangled, nullptr, nullptr, &status);
+    const std::string type = (status == 0 && name != nullptr) ? name : mangled;
+    std::free(name);
+    write_error(type.c_str(), error.what());
+  }
+
+  namespace detail {
+    // What a crash's signal says on its own is little, so each has a sentence on
+    // what usually causes it in a Solution.
+    inline const char* crash_type(int sig) {
+      switch (sig) {
+        case SIGSEGV: return "Segmentation fault";
+        case SIGABRT: return "Aborted";
+        case SIGFPE: return "Floating-point exception";
+        case SIGBUS: return "Bus error";
+        case SIGILL: return "Illegal instruction";
+        default: return "Crash";
+      }
+    }
+    inline const char* crash_message(int sig) {
+      switch (sig) {
+        case SIGSEGV: return "The program read or wrote memory it does not own: often a null or deleted pointer followed, an index past the end of an array, or recursion too deep for the stack.";
+        case SIGABRT: return "The program stopped itself. vector, string, and deque check every [] index here, so this is often an index out of range; the program's output has the check that failed.";
+        case SIGFPE: return "An integer division or remainder by zero, or a division that overflows, such as INT_MIN / -1.";
+        case SIGBUS: return "The program read or wrote memory at an invalid address.";
+        case SIGILL: return "Often a function that must return a value reached its end without a return statement.";
+        default: return "";
+      }
+    }
+
+    // Best effort (trace-format.md, Errors): writing the trace allocates, which a
+    // signal handler should not do. It works for a crash in the user's own code;
+    // one inside malloc may hang until the time limit, or crash again, and then
+    // the default action of the signal (restored first) ends the program.
+    inline void on_crash(int sig) {
+      std::signal(SIGSEGV, SIG_DFL);
+      std::signal(SIGABRT, SIG_DFL);
+      std::signal(SIGFPE, SIG_DFL);
+      std::signal(SIGBUS, SIG_DFL);
+      std::signal(SIGILL, SIG_DFL);
+      std::string message = crash_message(sig);
+      if ((sig == SIGSEGV || sig == SIGBUS) && tracer.reading > 0)
+        message = "The tracer crashed reading a pointer to an object that was deleted, or was never set, after the last step. "
+                  "Your code may be correct: the C++ tracer cannot yet show a pointer that does not point at a live object.";
+      else if (sig == SIGSEGV && tracer.frames.size() >= 1000)
+        message = std::format("The calls were {} deep: recursion that does not stop runs out of stack this way.", tracer.frames.size());
+      write_error(crash_type(sig), message);
+    }
+
+    // A stack overflow leaves no stack for the handler, so it runs on its own.
+    inline char crash_stack[1 << 20];
+  }
+
+  // Installs the crash handlers. The driver's main calls it right after begin().
+  inline void catch_errors() {
+    stack_t alt {};
+    alt.ss_sp = detail::crash_stack;
+    alt.ss_size = sizeof detail::crash_stack;
+    alt.ss_flags = 0;
+    sigaltstack(&alt, nullptr);
+    struct sigaction action {};
+    action.sa_handler = detail::on_crash;
+    action.sa_flags = SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    for (int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGBUS, SIGILL}) sigaction(sig, &action, nullptr);
   }
 
   namespace detail {
@@ -1259,6 +1443,7 @@ namespace trace {
     if (index >= tracer.sources.size() || index >= tracer.steps.size()) return;
     StepSource& source = tracer.sources[index];
     if (source.returning || source.line != line) return;
+    Reading reading;
     Ctx ctx { .id_table = tracer.id_table, .heap = source.heap };
     source.outcomes.push_back(outcome(ctx));
     Json text = render_step(index);

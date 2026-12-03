@@ -17,6 +17,7 @@ final class Step {
   String topFrame;                                     // the top frame's JSON without its closing brace
   final List<String> outcomes = new ArrayList<>();
   String members;                                      // "{...}" or null
+  String inputs;                                       // "{...}" or null: the caller's hold on the method's objects
   final Map<String, String> heap = new LinkedHashMap<>();
   final Map<String, String> topKinds = new HashMap<>();     // the kind written for each top-frame local
   final Map<String, String> memberKinds = new HashMap<>();  // the kind written for each member
@@ -39,6 +40,7 @@ final class Step {
     if (!outcomes.isEmpty()) out.append(", \"outcomes\": [").append(String.join(", ", outcomes)).append(']');
     out.append("}]");
     if (members != null) out.append(", \"members\": ").append(members);
+    if (inputs != null) out.append(", \"inputs\": ").append(inputs);
     out.append(", \"heap\": {");
     boolean first = true;
     for (Map.Entry<String, String> e : heap.entrySet()) {

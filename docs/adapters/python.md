@@ -1,6 +1,6 @@
 # Python Adapter
 
-> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.15.
+> **Status:** Beta (Visi 1.0.0-beta.1). Writes trace format v0.16.
 > **Related:** [`trace-format.md`](../trace-format.md) (the contract), [`native-tracing.md`](../native-tracing.md) §3 (runtime hooks), [`cpp.md`](cpp.md) (the C++ adapter, which this one matches step for step), [`adapters/python/`](../../adapters/python/) (the tracer), [`driver/python/`](../../driver/python/) (the driver), [`sandboxing.md`](../sandboxing.md) (where it runs)
 
 This document describes how the Python adapter turns a running `Solution` into a trace: where the steps come from, how Python values become the trace's kinds, how the outcomes of a line are found, and what the driver gives the tracer. Everything here is implemented, except what is marked as a limitation in §9.
@@ -106,6 +106,8 @@ A step's `members` hold the Solution's instance attributes (`self.memo`, `self.v
 - **A member appears once it is assigned.** C++ declares members in the class, so they exist before any line runs. A Python attribute exists from its first assignment (`self.memo = {}`), so the steps before it have no `members`, and `members` holds only the attributes that exist at that step.
 - **No constants are told apart.** Python has no `const`. Every instance attribute is written; a constant kept on the class itself (`MOD = 10**9 + 7` in the class body) is not an instance attribute and is not written.
 
+**Inputs** (spec v0.16). `run.py` passes the arguments to `Tracer.start`, and every step writes, as `inputs`, each one that is an object (a node), after the frames and the members, with what it reaches in the heap. A method that moves its parameter (`head = head.next`) still shows the caller's whole list. Python frees nothing while a reference is held, so an input is never left out.
+
 ## 6. The driver
 
 `driver/python/` mirrors `driver/cpp/` and shares its rules for choosing the method, reading the example text, decoding linked structures (`driver/shapes.py`), and inferring hints (`driver/hints.py`).
@@ -125,11 +127,11 @@ python3 -I run.py WORK          # WORK holds run.json and solution.py; TRACE_OUT
 | Exit status | Meaning | The pipeline says |
 |---|---|---|
 | 0 | The trace was written (finished, or truncated at the cap) | The trace, validated |
-| 1 | The user's code raised, or holds a value the trace cannot show. The traceback, with the user's frames only, is on stderr | `run`: "The code stopped with an error before it returned", with the traceback |
+| 1 | The user's code raised, or holds a value the trace cannot show. The traceback, with the user's frames only, is on stderr. When it raised after the first step, the trace so far is written too, with `error` (spec v0.16): the exception's class name and its text | The trace, validated, with the traceback as the program's output; with no trace, `run`: "The code stopped with an error before it returned" |
 | 3 | A bug in the adapter | `adapter`: a bug in the adapter, not in your code |
 
 - **Python 3.12.** The sandbox image runs Python 3.12, which is what the line events above were checked against. On this machine, the pipeline uses `TRACE_PYTHON`, else `python3.12`, else its own interpreter when that is 3.12 or later.
-- **The recursion limit is Python's.** It stays at the default (about 1,000 nested calls). A run that reaches it stops with `RecursionError` and a note that the example may be too deep for recursion or the recursion may not reach its base case. The tracer's own calls run on the same stack, so the limit is reached a few calls earlier than without it; the message is the same.
+- **The recursion limit is Python's.** It stays at the default (about 1,000 nested calls). A run that reaches it stops with `RecursionError`, writes the steps so far with that error, and prints a note that the example may be too deep for recursion or the recursion may not reach its base case. The tracer's own calls run on the same stack, so the limit is reached a few calls earlier than without it; the message is the same.
 - **The image** (`sandbox/python.Dockerfile`, `visi-sandbox-python`) holds Python 3.12, `sortedcontainers` 2.4.0, and the three adapter files, and nothing else. It is locked down exactly as the C++ image is ([`sandboxing.md`](../sandboxing.md)), and the user's code runs as the same unprivileged user.
 
 ## 8. Testing
