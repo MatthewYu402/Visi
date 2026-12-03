@@ -105,15 +105,18 @@ class Failures(unittest.TestCase):
         result = run(solution("        int total = 0;\n        for (int i = 0; i <= (int) nums.size(); i++) {\n"
                               "            total += nums[i];\n        }\n        return total;", "int f(vector<int>& nums)"),
                      "nums = [3,1,4]")
-        self.assertEqual(result.trace["error"]["type"], "Aborted")
+        # libstdc++ aborts with the failed check in the output; libc++ (macOS) stops at a trap
+        # instruction (SIGTRAP on arm64, SIGILL on x86-64) and prints nothing.
+        self.assertIn(result.trace["error"]["type"], ("Aborted", "Trap", "Illegal instruction"))
         self.assertEqual(result.trace["steps"][-1]["frames"][-1]["line"], 6)
         self.assertEqual(result.trace["steps"][-1]["frames"][-1]["locals"]["i"], 3)
-        self.assertIn("__n < this->size()", result.output)
+        if result.trace["error"]["type"] == "Aborted":
+            self.assertIn("__n < this->size()", result.output)
 
     def test_an_exception_keeps_the_trace(self):
         trace = run(solution("        vector<int> v(2);\n        return v.at(n);"), "n = 3").trace
         self.assertEqual(trace["error"]["type"], "std::out_of_range")
-        self.assertIn("which is 3", trace["error"]["message"])
+        self.assertTrue(trace["error"]["message"])  # libstdc++ names the index and size; libc++ says only "vector"
 
     def test_a_crash_before_the_first_step_is_still_an_error(self):
         # A crash in main, before the method runs, leaves no step to keep.

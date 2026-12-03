@@ -1315,6 +1315,7 @@ namespace trace {
         case SIGFPE: return "Floating-point exception";
         case SIGBUS: return "Bus error";
         case SIGILL: return "Illegal instruction";
+        case SIGTRAP: return "Trap";
         default: return "Crash";
       }
     }
@@ -1325,6 +1326,7 @@ namespace trace {
         case SIGFPE: return "An integer division or remainder by zero, or a division that overflows, such as INT_MIN / -1.";
         case SIGBUS: return "The program read or wrote memory at an invalid address.";
         case SIGILL: return "Often a function that must return a value reached its end without a return statement.";
+        case SIGTRAP: return "The program stopped at a failed check. vector, string, and deque check every [] index here, so this is most likely an index out of range.";
         default: return "";
       }
     }
@@ -1339,6 +1341,7 @@ namespace trace {
       std::signal(SIGFPE, SIG_DFL);
       std::signal(SIGBUS, SIG_DFL);
       std::signal(SIGILL, SIG_DFL);
+      std::signal(SIGTRAP, SIG_DFL);
       std::string message = crash_message(sig);
       if ((sig == SIGSEGV || sig == SIGBUS) && tracer.reading > 0)
         message = "The tracer crashed reading a pointer to an object that was deleted, or was never set, after the last step. "
@@ -1363,7 +1366,8 @@ namespace trace {
     action.sa_handler = detail::on_crash;
     action.sa_flags = SA_ONSTACK;
     sigemptyset(&action.sa_mask);
-    for (int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGBUS, SIGILL}) sigaction(sig, &action, nullptr);
+    // SIGTRAP: libc++ (macOS) stops at a failed index check with a trap instruction, not abort().
+    for (int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGBUS, SIGILL, SIGTRAP}) sigaction(sig, &action, nullptr);
   }
 
   namespace detail {

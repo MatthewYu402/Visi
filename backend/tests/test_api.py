@@ -355,12 +355,25 @@ class RealPythonRun(unittest.TestCase):
             status, output = check_trace("--equals", FIXTURES / "two-sum.python.trace.json", path)
         self.assertEqual(status, 0, output)
 
-    def test_an_exception_comes_back_as_422(self):
+    def test_an_exception_comes_back_with_the_trace_so_far(self):
+        # trace-format.md, Errors (v0.16): the steps up to the failing line, with the error, and the traceback as output.
         client = TestClient(create_app(sandbox=os.environ.get("TRACE_SANDBOX", "docker"), pool_size=0))
         r = client.post("/api/run", json={"source": "class Solution:\n    def f(self, n: int) -> int:\n        return 1 // 0\n",
                                           "language": "python", "fields": {"n": "3"}})
+        self.assertEqual(r.status_code, 200, r.text)
+        trace = r.json()["trace"]
+        self.assertEqual(trace["error"]["type"], "ZeroDivisionError")
+        self.assertNotIn("result", trace)
+        self.assertEqual(trace["steps"][-1]["frames"][-1]["line"], 3)
+        self.assertIn("ZeroDivisionError", r.json()["output"])
+
+    def test_an_exception_before_the_first_step_comes_back_as_422(self):
+        # No step was recorded, so there is no trace to keep: still a run error.
+        client = TestClient(create_app(sandbox=os.environ.get("TRACE_SANDBOX", "docker"), pool_size=0))
+        source = "class Solution:\n    def __init__(self):\n        raise ValueError('no')\n    def f(self, n: int) -> int:\n        return n\n"
+        r = client.post("/api/run", json={"source": source, "language": "python", "fields": {"n": "3"}})
         self.assertEqual((r.status_code, r.json()["error"]["stage"]), (422, "run"))
-        self.assertIn("ZeroDivisionError", r.json()["error"]["message"])
+        self.assertIn("ValueError", r.json()["error"]["message"])
 
 
 @needs_fastapi
