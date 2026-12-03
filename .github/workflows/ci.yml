@@ -216,7 +216,10 @@ jobs:
           sudo tar -xjf gvisor.tar.bz2 -C /usr/local/bin
           sudo /usr/local/bin/runsc install
           sudo systemctl restart docker
-          docker run --rm --runtime=runsc ubuntu:24.04 dmesg
+          # runsc is registered, and a container starts under it. Not dmesg: under the
+          # latest gVisor release it fails with "Operation not permitted" (2026-12-03).
+          docker info --format '{{json .Runtimes}}' | grep -q runsc
+          docker run --rm --runtime=runsc ubuntu:24.04 uname -a
       - name: Build the sandbox images
         run: |
           docker build -f sandbox/cpp.Dockerfile -t visi-sandbox-cpp .
